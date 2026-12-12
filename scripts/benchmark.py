@@ -2,17 +2,23 @@
 
 Problem (benchmarking_script), part (a).
 
+Each run writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}
+(see cs336_systems/tracking.py). The default run name is
+[<group>-]<size>-<mode>-ctx=<context_length>-warmup=<warmup_steps>.
+
 Examples:
     uv run --frozen python -m scripts.benchmark --size small --mode forward
-    uv run --frozen python -m scripts.benchmark --d-model 512 --d-ff 1344 --num-layers 4 --num-heads 16 --mode train
+    uv run --frozen python -m scripts.benchmark --size medium --mode train --group benchmark_b
+    uv run --frozen python -m scripts.benchmark --d-model 512 --d-ff 1344 --num-layers 4 --num-heads 16 --mode train --run-name tiny-train
 """
 
 from __future__ import annotations
 
 import argparse
+import pathlib
 import statistics
 import timeit
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from typing import Literal, get_args
 
 import torch
@@ -20,6 +26,7 @@ import torch
 from cs336_basics.model import BasicsTransformerLM
 from cs336_basics.nn_utils import cross_entropy
 from cs336_basics.optimizer import AdamW
+from cs336_systems.tracking import RunLogger
 
 Mode = Literal["forward", "forward_backward", "train"]
 MODES: tuple[Mode, ...] = get_args(Mode)
@@ -57,6 +64,14 @@ class BenchmarkConfig:
     beta2: float = 0.999
     eps: float = 1e-8
     weight_decay: float = 0.01
+    # Experiment tracking.
+    run_name: str | None = None
+    runs_dir: str = "runs"
+    group: str = "default"
+
+    def default_run_name(self) -> str:
+        name = f"{self.size}-{self.mode}-ctx={self.context_length}-warmup={self.warmup_steps}"
+        return name if self.group == "default" else f"{self.group}-{name}"
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +111,11 @@ def parse_args() -> BenchmarkConfig:
     opt.add_argument("--beta2", type=float, default=0.999)
     opt.add_argument("--eps", type=float, default=1e-8)
     opt.add_argument("--weight-decay", type=float, default=0.01)
+
+    track = p.add_argument_group("experiment tracking")
+    track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>")
+    track.add_argument("--runs-dir", default="runs")
+    track.add_argument("--group", default="default", help="experiment group, e.g. benchmark_b")
 
     args = p.parse_args()
 
@@ -185,40 +205,74 @@ def timed_step(
     return timeit.default_timer() - start
 
 
-def run_benchmark(cfg: BenchmarkConfig) -> list[float]:
+def run_benchmark(cfg: BenchmarkConfig, logger: RunLogger) -> tuple[list[float], int]:
     """Run cfg.warmup_steps unmeasured steps, then time cfg.measure_steps steps.
 
-    What a "step" contains depends on cfg.mode. Returns the measured per-step
-    timings in seconds, in step order.
+    What a "step" contains depends on cfg.mode. Every step (warm-up included) is
+    logged to metrics.jsonl. Returns the measured per-step timings in seconds,
+    in step order, and the model's parameter count.
     """
     torch.manual_seed(cfg.seed)
     model = build_model(cfg)
+    num_params = sum(p.numel() for p in model.parameters())
     optimizer = build_optimizer(cfg, model) if cfg.mode == "train" else None
     x, y = random_batch(cfg)
     synchronize(cfg.device)
 
-    for _ in range(cfg.warmup_steps):
-        timed_step(cfg, model, optimizer, x, y)
+    for i in range(cfg.warmup_steps):
+        elapsed = timed_step(cfg, model, optimizer, x, y)
+        logger.log({"step": i, "phase": "warmup", "step_time_s": elapsed})
 
     timings = []
     for i in range(cfg.measure_steps):
         elapsed = timed_step(cfg, model, optimizer, x, y)
         print(f"step {i}: {elapsed:.4f} s")
+        logger.log({"step": cfg.warmup_steps + i, "phase": "measure", "step_time_s": elapsed})
         timings.append(elapsed)
-    return timings
+    return timings, num_params
 
 
-def summarize(cfg: BenchmarkConfig, timings: list[float]) -> None:
-    """Print the mean and sample standard deviation of per-step timings (given in seconds)."""
+def summarize(cfg: BenchmarkConfig, timings: list[float]) -> dict[str, float | int]:
+    """Print and return the mean and sample standard deviation of per-step timings (given in seconds)."""
     mean = statistics.mean(timings)
     std = statistics.stdev(timings) if len(timings) > 1 else 0.0
     print(f"size={cfg.size} mode={cfg.mode} ctx={cfg.context_length} device={cfg.device} warmup={cfg.warmup_steps}: mean {mean:.4f} s, std {std:.4f} s (n={len(timings)})")
+    return {"mean_s": mean, "std_s": std, "n": len(timings)}
+
+
+def device_info(device: str) -> dict[str, str | None]:
+    kind = torch.device(device).type
+    return {"device_name": torch.cuda.get_device_name(device) if kind == "cuda" else kind, "torch_version": torch.__version__}
+
+
+def peak_memory_bytes(device: str) -> int | None:
+    return torch.cuda.max_memory_allocated(device) if torch.device(device).type == "cuda" else None
 
 
 def main() -> None:
     cfg = parse_args()
+    cfg.run_name = cfg.run_name or cfg.default_run_name()
     print(cfg)
-    summarize(cfg, run_benchmark(cfg))
+
+    logger = RunLogger(pathlib.Path(cfg.runs_dir) / cfg.run_name, {**asdict(cfg), **device_info(cfg.device)})
+    try:
+        timings, num_params = run_benchmark(cfg, logger)
+    except torch.OutOfMemoryError:
+        print(f"OOM: {cfg.run_name}")
+        logger.finish({"group": cfg.group, "status": "oom", "peak_memory_bytes": peak_memory_bytes(cfg.device), "wallclock_s": round(logger.elapsed(), 3)})
+        raise SystemExit(1) from None
+
+    logger.finish(
+        {
+            "group": cfg.group,
+            "status": "ok",
+            **summarize(cfg, timings),
+            "num_params": num_params,
+            "peak_memory_bytes": peak_memory_bytes(cfg.device),
+            "wallclock_s": round(logger.elapsed(), 3),
+        }
+    )
+    print(f"wrote {logger.run_dir}")
 
 
 if __name__ == "__main__":
