@@ -1,0 +1,12 @@
+{
+  "run_name": "benchmark_b-large-forward_backward-ctx=512-warmup=5",
+  "group": "benchmark_b",
+  "status": "ok",
+  "mean_s": 1.9684540551000054,
+  "std_s": 0.011907458791997592,
+  "n": 10,
+  "num_params": 969411840,
+  "peak_memory_bytes": 21759407616,
+  "wallclock_s": 35.664,
+  "end_time": "2026-12-12T08:45:14"
+}

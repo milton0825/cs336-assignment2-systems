@@ -1,0 +1,8 @@
+{
+  "run_name": "benchmark_b-large-train-ctx=512-warmup=5",
+  "group": "benchmark_b",
+  "status": "oom",
+  "peak_memory_bytes": 21750887936,
+  "wallclock_s": 8.741,
+  "end_time": "2026-12-12T08:46:50"
+}

@@ -1,0 +1,8 @@
+{
+  "run_name": "benchmark_b-10B-forward-ctx=512-warmup=5",
+  "group": "benchmark_b",
+  "status": "oom",
+  "peak_memory_bytes": 23271071744,
+  "wallclock_s": 73.541,
+  "end_time": "2026-12-12T08:43:42"
+}
