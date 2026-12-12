@@ -1,0 +1,20 @@
+{
+  "run_name": "benchmark_c_a10g-small-train-ctx=512-warmup=0",
+  "group": "benchmark_c_a10g",
+  "status": "ok",
+  "instance_type": null,
+  "host_cpus": 16,
+  "host_memory_bytes": 66679803904,
+  "gpu_count": 1,
+  "device_name": "NVIDIA A10G",
+  "device_memory_bytes": 23686938624,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "mean_s": 0.2574586826000541,
+  "std_s": 0.10606210875792607,
+  "n": 10,
+  "num_params": 128625408,
+  "peak_memory_bytes": 5409424896,
+  "wallclock_s": 3.599,
+  "end_time": "2026-12-12T17:33:00"
+}

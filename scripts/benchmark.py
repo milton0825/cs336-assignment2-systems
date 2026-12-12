@@ -242,19 +242,17 @@ def summarize(cfg: BenchmarkConfig, timings: list[float]) -> dict[str, float | i
     return {"mean_s": mean, "std_s": std, "n": len(timings)}
 
 
-# SageMaker writes app metadata here; used to look up the instance type when no env var is set.
+# SageMaker writes app metadata here; some images include the instance type.
 SAGEMAKER_METADATA = pathlib.Path("/opt/ml/metadata/resource-metadata.json")
 
 
 def instance_type() -> str | None:
-    """Cloud instance type (e.g. ml.g5.4xlarge): $INSTANCE_TYPE, else SageMaker metadata, else None."""
-    if os.environ.get("INSTANCE_TYPE"):
-        return os.environ["INSTANCE_TYPE"]
+    """Cloud instance type (e.g. ml.g5.4xlarge) as reported by SageMaker metadata, else None (never inferred)."""
     try:
         meta = json.loads(SAGEMAKER_METADATA.read_text())
     except (OSError, ValueError):
         return None
-    return meta.get("InstanceType") or meta.get("ResourceArn", "").rpartition("/")[2] or None
+    return meta.get("InstanceType") or None
 
 
 def host_memory_bytes() -> int | None:
