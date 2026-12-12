@@ -15,6 +15,8 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import pathlib
 import statistics
 import timeit
@@ -240,9 +242,44 @@ def summarize(cfg: BenchmarkConfig, timings: list[float]) -> dict[str, float | i
     return {"mean_s": mean, "std_s": std, "n": len(timings)}
 
 
-def device_info(device: str) -> dict[str, str | None]:
-    kind = torch.device(device).type
-    return {"device_name": torch.cuda.get_device_name(device) if kind == "cuda" else kind, "torch_version": torch.__version__}
+# SageMaker writes app metadata here; used to look up the instance type when no env var is set.
+SAGEMAKER_METADATA = pathlib.Path("/opt/ml/metadata/resource-metadata.json")
+
+
+def instance_type() -> str | None:
+    """Cloud instance type (e.g. ml.g5.4xlarge): $INSTANCE_TYPE, else SageMaker metadata, else None."""
+    if os.environ.get("INSTANCE_TYPE"):
+        return os.environ["INSTANCE_TYPE"]
+    try:
+        meta = json.loads(SAGEMAKER_METADATA.read_text())
+    except (OSError, ValueError):
+        return None
+    return meta.get("InstanceType") or meta.get("ResourceArn", "").rpartition("/")[2] or None
+
+
+def host_memory_bytes() -> int | None:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def device_info(device: str) -> dict[str, str | int | None]:
+    """Hardware (host, GPU) and software versions, recorded in config.json and summary.json."""
+    info: dict[str, str | int | None] = {
+        "instance_type": instance_type(),
+        "host_cpus": os.cpu_count(),
+        "host_memory_bytes": host_memory_bytes(),
+        "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0,
+        "device_name": torch.device(device).type,
+        "device_memory_bytes": None,
+        "torch_version": torch.__version__,
+        "cuda_version": torch.version.cuda,
+    }
+    if torch.device(device).type == "cuda":
+        props = torch.cuda.get_device_properties(device)
+        info.update(device_name=props.name, device_memory_bytes=props.total_memory)
+    return info
 
 
 def peak_memory_bytes(device: str) -> int | None:
@@ -254,18 +291,20 @@ def main() -> None:
     cfg.run_name = cfg.run_name or cfg.default_run_name()
     print(cfg)
 
-    logger = RunLogger(pathlib.Path(cfg.runs_dir) / cfg.run_name, {**asdict(cfg), **device_info(cfg.device)})
+    hardware = device_info(cfg.device)
+    logger = RunLogger(pathlib.Path(cfg.runs_dir) / cfg.run_name, {**asdict(cfg), **hardware})
     try:
         timings, num_params = run_benchmark(cfg, logger)
     except torch.OutOfMemoryError:
         print(f"OOM: {cfg.run_name}")
-        logger.finish({"group": cfg.group, "status": "oom", "peak_memory_bytes": peak_memory_bytes(cfg.device), "wallclock_s": round(logger.elapsed(), 3)})
+        logger.finish({"group": cfg.group, "status": "oom", **hardware, "peak_memory_bytes": peak_memory_bytes(cfg.device), "wallclock_s": round(logger.elapsed(), 3)})
         raise SystemExit(1) from None
 
     logger.finish(
         {
             "group": cfg.group,
             "status": "ok",
+            **hardware,
             **summarize(cfg, timings),
             "num_params": num_params,
             "peak_memory_bytes": peak_memory_bytes(cfg.device),
