@@ -1,0 +1,12 @@
+{"wallclock_s": 1.336, "step": 0, "phase": "warmup", "step_time_s": 0.42585882599996694}
+{"wallclock_s": 1.446, "step": 1, "phase": "warmup", "step_time_s": 0.1092672610000136}
+{"wallclock_s": 1.556, "step": 2, "phase": "measure", "step_time_s": 0.10952312599999914}
+{"wallclock_s": 1.666, "step": 3, "phase": "measure", "step_time_s": 0.10947877500007053}
+{"wallclock_s": 1.777, "step": 4, "phase": "measure", "step_time_s": 0.10942894499999056}
+{"wallclock_s": 1.887, "step": 5, "phase": "measure", "step_time_s": 0.10937558299997363}
+{"wallclock_s": 1.997, "step": 6, "phase": "measure", "step_time_s": 0.10946118499998647}
+{"wallclock_s": 2.107, "step": 7, "phase": "measure", "step_time_s": 0.10938909399999375}
+{"wallclock_s": 2.217, "step": 8, "phase": "measure", "step_time_s": 0.10961645999998382}
+{"wallclock_s": 2.327, "step": 9, "phase": "measure", "step_time_s": 0.10938101300007474}
+{"wallclock_s": 2.437, "step": 10, "phase": "measure", "step_time_s": 0.10951434599996901}
+{"wallclock_s": 2.547, "step": 11, "phase": "measure", "step_time_s": 0.1095321469999817}
