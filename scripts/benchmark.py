@@ -15,18 +15,25 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import math
 import os
 import pathlib
 import statistics
 import timeit
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields
 from typing import Literal, get_args
 
 import torch
+from einops import einsum
+from jaxtyping import Bool, Float
+from torch import Tensor
 
+import cs336_basics
 from cs336_basics.model import BasicsTransformerLM
-from cs336_basics.nn_utils import cross_entropy
+from cs336_basics.nn_utils import cross_entropy, softmax
 from cs336_basics.optimizer import AdamW
 from cs336_systems.tracking import RunLogger
 
@@ -176,6 +183,16 @@ def synchronize(device: str) -> None:
         torch.mps.synchronize()
 
 
+@contextlib.contextmanager
+def nvtx_range(name: str, device: torch.device | str) -> Iterator[None]:
+    """NVTX range `name` when `device` is CUDA; a no-op elsewhere (NVTX needs a CUDA build)."""
+    if torch.device(device).type == "cuda":
+        with torch.cuda.nvtx.range(name):
+            yield
+    else:
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Benchmark
 # ---------------------------------------------------------------------------
@@ -221,16 +238,19 @@ def run_benchmark(cfg: BenchmarkConfig, logger: RunLogger) -> tuple[list[float],
     x, y = random_batch(cfg)
     synchronize(cfg.device)
 
-    for i in range(cfg.warmup_steps):
-        elapsed = timed_step(cfg, model, optimizer, x, y)
-        logger.log({"step": i, "phase": "warmup", "step_time_s": elapsed})
+    with nvtx_range("warm up steps", cfg.device):
+        for i in range(cfg.warmup_steps):
+            elapsed = timed_step(cfg, model, optimizer, x, y)
+            logger.log({"step": i, "phase": "warmup", "step_time_s": elapsed})
 
     timings = []
-    for i in range(cfg.measure_steps):
-        elapsed = timed_step(cfg, model, optimizer, x, y)
-        print(f"step {i}: {elapsed:.4f} s")
-        logger.log({"step": cfg.warmup_steps + i, "phase": "measure", "step_time_s": elapsed})
-        timings.append(elapsed)
+
+    with nvtx_range("measurement steps", cfg.device):
+        for i in range(cfg.measure_steps):
+            elapsed = timed_step(cfg, model, optimizer, x, y)
+            print(f"step {i}: {elapsed:.4f} s")
+            logger.log({"step": cfg.warmup_steps + i, "phase": "measure", "step_time_s": elapsed})
+            timings.append(elapsed)
     return timings, num_params
 
 
@@ -284,10 +304,56 @@ def peak_memory_bytes(device: str) -> int | None:
     return torch.cuda.max_memory_allocated(device) if torch.device(device).type == "cuda" else None
 
 
+@torch.cuda.nvtx.range("scaled_dot_product_attention")
+def annotated_scaled_dot_product_attention(
+    Q: Float[Tensor, " ... queries d_k"],
+    K: Float[Tensor, " ... keys    d_k"],
+    V: Float[Tensor, " ... keys    d_v"],
+    mask: Bool[Tensor, " ... queries keys"] | None = None,
+) -> Float[Tensor, " ... queries d_v"]:
+    """Scaled dot-product attention.
+
+    This function implements Eq. 1 of the Transformer paper.
+
+    Args:
+        Q: Tensor of queries, may have any number of leading dimensions.
+        K: Tensor of keys, sharing leading dimensions with Q.
+        V: Tensor of values, sharding leading dimensions with Q and K.
+        mask: An (optional) mask of shape (..., seq_len, seq_len).
+            Attention scores for positions with a mask value of `False` should
+            be masked out, i.e., not affect the softmaxed attention probabilities.
+
+    Returns:
+        torch.FloatTensor of shape (..., seq_len, value_dimension)
+        with the output of running your scaled dot product attention
+        implementation with the provided key, query, and value tensors.
+    """
+
+    d_k = K.shape[-1]
+
+    with nvtx_range("attention_score", Q.device):
+        attention_scores = einsum(Q, K, "... query d_k, ... key d_k -> ... query key") / math.sqrt(d_k)
+
+    if mask is not None:
+        with nvtx_range("masking", Q.device):
+            attention_scores = torch.where(mask, attention_scores, float("-inf"))
+
+    with nvtx_range("softmax", Q.device):
+        attention_weights = softmax(attention_scores, dim=-1)  # Softmax over the key dimension
+
+    with nvtx_range("final_matmul", Q.device):
+        return einsum(attention_weights, V, "... query key, ... key d_v ->  ... query d_v")
+
+
+
+
 def main() -> None:
     cfg = parse_args()
     cfg.run_name = cfg.run_name or cfg.default_run_name()
     print(cfg)
+
+    if cfg.device == 'cuda':
+        cs336_basics.model.scaled_dot_product_attention = annotated_scaled_dot_product_attention
 
     hardware = device_info(cfg.device)
     logger = RunLogger(pathlib.Path(cfg.runs_dir) / cfg.run_name, {**asdict(cfg), **hardware})
