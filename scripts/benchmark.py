@@ -54,6 +54,10 @@ MEASURE_RANGE = "measurement steps"
 # Set in the environment of the benchmark process that --nsys launches under nsys.
 NSYS_CHILD_ENV = "BENCHMARK_NSYS_CHILD"
 NSYS_STATS_REPORTS = ("cuda_gpu_kern_sum", "nvtx_sum", "nvtx_gpu_proj_sum")
+# nsys stores the profiled process's environment in the .nsys-rep, so --nsys passes
+# only these variables through (everything else, e.g. cloud credentials, is dropped).
+NSYS_ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV"}
+NSYS_ENV_KEEP_PREFIXES = ("CUDA_", "NVIDIA_", "NCCL_", "PYTORCH_", "TORCH_", "TRITON_", "OMP_", "MKL_", "LC_")
 
 # Table 1 of the assignment handout.
 MODEL_SIZES: dict[str, dict[str, int]] = {
@@ -367,6 +371,13 @@ def annotated_scaled_dot_product_attention(
 
 
 
+def nsys_env() -> dict[str, str]:
+    """The environment for the nsys-profiled process: an allowlist of os.environ, so secrets don't end up in the report."""
+    env = {k: v for k, v in os.environ.items() if k in NSYS_ENV_KEEP or k.startswith(NSYS_ENV_KEEP_PREFIXES)}
+    print(f"nsys: passing {len(env)} of {len(os.environ)} environment variables to the profiled process")
+    return {**env, NSYS_CHILD_ENV: "1"}
+
+
 def nsys_profile(cfg: BenchmarkConfig) -> None:
     """Re-run this script under nsys, then export CSV stats; everything lands in runs/<run-name>/.
 
@@ -395,7 +406,7 @@ def nsys_profile(cfg: BenchmarkConfig) -> None:
         sys.executable, sys.argv[0], *sys.argv[1:], "--run-name", cfg.run_name,
     ]  # fmt: skip
     print(" ".join(cmd))
-    child = subprocess.run(cmd, env={**os.environ, NSYS_CHILD_ENV: "1"})
+    child = subprocess.run(cmd, env=nsys_env())
 
     if profile.exists():
         stats_dir = run_dir / "stats"
