@@ -6,10 +6,15 @@ Each run writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}
 (see cs336_systems/tracking.py). The default run name is
 [<group>-]<size>-<mode>-ctx=<context_length>-warmup=<warmup_steps>.
 
+With --nsys (CUDA only), the script re-runs itself under Nsight Systems, capturing
+only the measured steps, and also writes runs/<run-name>/profile.nsys-rep plus
+CSV stats (kernel and NVTX summaries) in runs/<run-name>/stats/.
+
 Examples:
     uv run --frozen python -m scripts.benchmark --size small --mode forward
     uv run --frozen python -m scripts.benchmark --size medium --mode train --group benchmark_b
     uv run --frozen python -m scripts.benchmark --d-model 512 --d-ff 1344 --num-layers 4 --num-heads 16 --mode train --run-name tiny-train
+    uv run --frozen python -m scripts.benchmark --size medium --mode forward --group nsys --nsys --nsys-bin /path/to/nsys
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ import math
 import os
 import pathlib
 import statistics
+import subprocess
+import sys
 import timeit
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields
@@ -41,6 +48,12 @@ Mode = Literal["forward", "forward_backward", "train"]
 MODES: tuple[Mode, ...] = get_args(Mode)
 
 MODEL_DIMS = ("d_model", "d_ff", "num_layers", "num_heads")
+
+# NVTX range around the measured steps; --nsys captures only this range.
+MEASURE_RANGE = "measurement steps"
+# Set in the environment of the benchmark process that --nsys launches under nsys.
+NSYS_CHILD_ENV = "BENCHMARK_NSYS_CHILD"
+NSYS_STATS_REPORTS = ("cuda_gpu_kern_sum", "nvtx_sum", "nvtx_gpu_proj_sum")
 
 # Table 1 of the assignment handout.
 MODEL_SIZES: dict[str, dict[str, int]] = {
@@ -77,6 +90,9 @@ class BenchmarkConfig:
     run_name: str | None = None
     runs_dir: str = "runs"
     group: str = "default"
+    # Profiling.
+    nsys: bool = False
+    nsys_bin: str = "nsys"
 
     def default_run_name(self) -> str:
         name = f"{self.size}-{self.mode}-ctx={self.context_length}-warmup={self.warmup_steps}"
@@ -125,6 +141,10 @@ def parse_args() -> BenchmarkConfig:
     track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>")
     track.add_argument("--runs-dir", default="runs")
     track.add_argument("--group", default="default", help="experiment group, e.g. benchmark_b")
+
+    prof = p.add_argument_group("profiling")
+    prof.add_argument("--nsys", action="store_true", help="profile the measured steps with Nsight Systems; writes profile.nsys-rep and stats/ into the run dir (CUDA only)")
+    prof.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
 
     args = p.parse_args()
 
@@ -245,7 +265,7 @@ def run_benchmark(cfg: BenchmarkConfig, logger: RunLogger) -> tuple[list[float],
 
     timings = []
 
-    with nvtx_range("measurement steps", cfg.device):
+    with nvtx_range(MEASURE_RANGE, cfg.device):
         for i in range(cfg.measure_steps):
             elapsed = timed_step(cfg, model, optimizer, x, y)
             print(f"step {i}: {elapsed:.4f} s")
@@ -347,10 +367,55 @@ def annotated_scaled_dot_product_attention(
 
 
 
+def nsys_profile(cfg: BenchmarkConfig) -> None:
+    """Re-run this script under nsys, then export CSV stats; everything lands in runs/<run-name>/.
+
+    The child process writes config/metrics/summary as usual (it sees NSYS_CHILD_ENV and
+    runs the benchmark directly). Exits with the child's return code (e.g. 1 on OOM).
+    """
+    assert cfg.run_name is not None
+    if torch.device(cfg.device).type != "cuda":
+        raise SystemExit("--nsys needs a CUDA device")
+    run_dir = pathlib.Path(cfg.runs_dir) / cfg.run_name
+    profile = run_dir / "profile.nsys-rep"
+    if (run_dir / "metrics.jsonl").exists() or profile.exists():
+        raise SystemExit(f"{run_dir} already has results; pick another --run-name")
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        cfg.nsys_bin, "profile",
+        "-o", str(profile.with_suffix("")),
+        "--trace=cuda,nvtx,osrt",
+        "--pytorch=functions-trace",
+        "--capture-range=nvtx",
+        f"--nvtx-capture={MEASURE_RANGE}",
+        "--capture-range-end=stop",  # keep the benchmark running so it writes summary.json
+        "--env-var=NSYS_NVTX_PROFILER_REGISTER_ONLY=0",  # PyTorch's NVTX strings aren't registered
+        "--",
+        sys.executable, sys.argv[0], *sys.argv[1:], "--run-name", cfg.run_name,
+    ]  # fmt: skip
+    print(" ".join(cmd))
+    child = subprocess.run(cmd, env={**os.environ, NSYS_CHILD_ENV: "1"})
+
+    if profile.exists():
+        stats_dir = run_dir / "stats"
+        stats_dir.mkdir(exist_ok=True)
+        subprocess.run(
+            [cfg.nsys_bin, "stats", "--report", ",".join(NSYS_STATS_REPORTS), "--format", "csv", "--output", str(stats_dir / "profile"), str(profile)],
+            check=True,
+        )
+        profile.with_suffix(".sqlite").unlink(missing_ok=True)  # intermediate export; regenerate with `nsys stats`
+        print(f"wrote {profile} and {stats_dir}")
+    raise SystemExit(child.returncode)
+
+
 def main() -> None:
     cfg = parse_args()
     cfg.run_name = cfg.run_name or cfg.default_run_name()
     print(cfg)
+
+    if cfg.nsys and not os.environ.get(NSYS_CHILD_ENV):
+        nsys_profile(cfg)
 
     if cfg.device == 'cuda':
         cs336_basics.model.scaled_dot_product_attention = annotated_scaled_dot_product_attention
