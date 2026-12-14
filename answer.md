@@ -68,3 +68,25 @@ It matches what we measured with Python's `timeit`, 88.74 ms.
 | large | 256 | 97.28 | 97.41 |
 | large | 512 | 202.63 | 205.80 |
 | large | 1024 | 535.68 | 535.04 |
+
+
+(b)
+
+Forward pass spends most GPU time (59.6%) in the `ampere_sgemm_128x64_tn` kernel.
+It was triggered 168 times in a forward pass.
+
+`ampere_sgemm_128x64_tn` still occupies the most GPU time (19.4%) in a forward-backward pass.
+
+Forward only: 
+```
+Time	Total Time	Instances	Avg	Med	Min	Max	StdDev	Name
+59.6%	524.416 ms	1680	312.152 μs	151.744 μs	139.200 μs	564.385 μs	190.689 μs	ampere_sgemm_128x64_tn
+```
+
+Forward-backward:
+```
+Time	Total Time	Instances	Avg	Med	Min	Max	StdDev	Name
+19.4%	528.445 ms	1680	314.550 μs	157.217 μs	143.104 μs	570.497 μs	186.912 μs	ampere_sgemm_128x64_tn
+```
+
+* This is a medium model at 512 context length.
