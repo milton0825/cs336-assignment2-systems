@@ -10,11 +10,11 @@
   "device_memory_bytes": 47667740672,
   "torch_version": "2.11.0+cu130",
   "cuda_version": "13.0",
-  "mean_s": 0.2075211222001599,
-  "std_s": 0.0005191057429532622,
+  "mean_s": 0.20698357309884158,
+  "std_s": 0.0004763157915799595,
   "n": 10,
   "num_params": 969411840,
   "peak_memory_bytes": 4398450176,
-  "wallclock_s": 11.43,
-  "end_time": "2026-12-13T08:32:29"
+  "wallclock_s": 11.576,
+  "end_time": "2026-12-14T05:02:38"
 }
