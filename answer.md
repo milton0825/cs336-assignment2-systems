@@ -52,3 +52,19 @@ GPU clock speed also ramp up with load so you see lower std with more warm up st
 | medium | train | 2 | 312.13 | 0.34 |
 
 * NVIDIA L40S (48 GB), context length 512, batch size 4, 10 measured steps. Time per step in milliseconds.
+
+Problem (nsys_profile): Nsight Systems Profiling (5 points)
+
+(a) 
+
+Forward pass time of a medium model at context length 512 is 88.65 ms.
+It matches what we measured with Python's `timeit`, 88.74 ms.
+
+| size | ctx | Without profiler (ms) | nsys forward, GPU avg (ms) |
+|---|---|---|---|
+| medium | 256 | 40.67 | 48.06 |
+| medium | 512 | 88.74 | 88.65 |
+| medium | 1024 | 266.39 | 262.84 |
+| large | 256 | 97.28 | 97.41 |
+| large | 512 | 202.63 | 205.80 |
+| large | 1024 | 535.68 | 535.04 |
