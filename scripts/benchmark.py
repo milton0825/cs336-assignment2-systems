@@ -54,8 +54,9 @@ MEASURE_RANGE = "measurement steps"
 # Set in the environment of the benchmark process that --nsys launches under nsys.
 NSYS_CHILD_ENV = "BENCHMARK_NSYS_CHILD"
 NSYS_STATS_REPORTS = ("cuda_gpu_kern_sum", "nvtx_sum", "nvtx_gpu_proj_sum")
-# nsys stores the profiled process's environment in the .nsys-rep, so --nsys passes
-# only these variables through (everything else, e.g. cloud credentials, is dropped).
+# nsys can store process environments in the .nsys-rep. --nsys runs it with
+# --discard-environment=true and, as a second layer, passes the profiled process only
+# these variables (everything else, e.g. cloud credentials, is dropped).
 NSYS_ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV"}
 NSYS_ENV_KEEP_PREFIXES = ("CUDA_", "NVIDIA_", "NCCL_", "PYTORCH_", "TORCH_", "TRITON_", "OMP_", "MKL_", "LC_")
 
@@ -402,6 +403,7 @@ def nsys_profile(cfg: BenchmarkConfig) -> None:
         f"--nvtx-capture={MEASURE_RANGE}",
         "--capture-range-end=stop",  # keep the benchmark running so it writes summary.json
         "--env-var=NSYS_NVTX_PROFILER_REGISTER_ONLY=0",  # PyTorch's NVTX strings aren't registered
+        "--discard-environment=true",  # don't store any process's environment in the report (it held credentials)
         "--",
         sys.executable, sys.argv[0], *sys.argv[1:], "--run-name", cfg.run_name,
     ]  # fmt: skip
