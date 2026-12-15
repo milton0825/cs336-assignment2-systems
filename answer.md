@@ -209,3 +209,27 @@ With bf16, we should still treat layer norm differently.
 fp32 and bf16 have the same number of exponent bits (8), so they can represent equally
 large numbers. However, bf16 has far fewer mantissa bits (7 vs. fp32's 23 bits),
 so it loses more precision when computing the mean and variance.
+
+(c)
+
+As model size grows, the speedup from moving to bf16 generally grows.
+This is because bigger models spend a larger share of GPU time on matmul, and matmuls
+run on bf16 tensor cores, which are much faster than fp32 CUDA cores.
+
+| size | mode | FP32 (ms) | BF16 (ms) | Speedup |
+|---|---|---|---|---|
+| small | forward | 31.44 | 18.82 | 1.67× |
+| small | forward_backward | 97.39 | 56.34 | 1.73× |
+| small | train | 109.97 | 67.85 | 1.62× |
+| medium | forward | 88.74 | 38.05 | 2.33× |
+| medium | forward_backward | 276.55 | 135.73 | 2.04× |
+| medium | train | 314.01 | 171.53 | 1.83× |
+| large | forward | 202.63 | 91.67 | 2.21× |
+| large | forward_backward | 613.49 | 299.00 | 2.05× |
+| large | train | 717.40 | 399.61 | 1.80× |
+| xl | forward | 534.07 | 200.29 | 2.67× |
+| xl | forward_backward | 1543.95 | 671.26 | 2.30× |
+| xl | train | OOM | OOM | – |
+
+* L40S, context length 512, batch size 4, 5 warm-up and 10 measured steps. BF16 = `--mixed-precision bf16`
+(`torch.autocast(bfloat16)` around the forward pass and loss). Speedup = FP32 time / BF16 time.
