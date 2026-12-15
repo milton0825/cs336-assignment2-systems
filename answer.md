@@ -189,3 +189,23 @@ tensor(10.0021)
 # Same as above since PyTorch upcast implicitly.
 tensor(10.0021)
 ```
+
+Problem (benchmarking_mixed_precision): Benchmarking Mixed Precision (2 points)
+
+(a)
+
+- the model parameters within the autocast context? float32.
+- the output of the first feed-forward layer (ToyModel.fc1)? float16.
+- the output of layer norm (ToyModel.ln)? float32.
+- the model’s predicted logits? float16.
+- the loss? float32.
+- the model’s gradients? float32.
+
+(b)
+
+A small variance in layer norm could underflow fp16 and a large activation
+could overflow fp16.
+With bf16, we should still treat layer norm differently.
+fp32 and bf16 have the same number of exponent bits (8), so they can represent equally
+large numbers. However, bf16 has far fewer mantissa bits (7 vs. fp32's 23 bits),
+so it loses more precision when computing the mean and variance.
