@@ -53,7 +53,7 @@ GPU clock speed also ramp up with load so you see lower std with more warm up st
 
 * NVIDIA L40S (48 GB), context length 512, batch size 4, 10 measured steps. Time per step in milliseconds.
 
-Problem (nsys_profile): Nsight Systems Profiling (5 points)
+## Problem (nsys_profile): Nsight Systems Profiling (5 points)
 
 (a) 
 
@@ -169,7 +169,7 @@ Time is mostly spent on I/O instead of computation.
 * `final_matmul` also includes a 26.0 µs copy that makes a tensor contiguous before the weights · V matmul (124.4 µs).
 * Achieved TFLOP/s = FLOPs per call / GPU time per call.
 
-Problem (mixed_precision_accumulation): Mixed-Precision Accumulation (1 point)
+## Problem (mixed_precision_accumulation): Mixed-Precision Accumulation (1 point)
 
 With fp16 accumulator. the error comes from rounding the running sum. 
 fp16 has fewer mantissa bits so its error grows faster than fp32.
@@ -233,3 +233,30 @@ run on bf16 tensor cores, which are much faster than fp32 CUDA cores.
 
 * L40S, context length 512, batch size 4, 5 warm-up and 10 measured steps. BF16 = `--mixed-precision bf16`
 (`torch.autocast(bfloat16)` around the forward pass and loss). Speedup = FP32 time / BF16 time.
+
+## Problem (memory_profiling): Memory Profiling (4 points)
+
+(a)
+
+In the forward pass, we see 24 spikes, which correspond to the
+24 attention layers in the model.
+
+In the training step, overall memory usage climbs during the
+forward pass as activations are saved for the backward pass.
+It peaks at the end of the forward pass and goes down
+during the backward pass as activations are freed.
+There are also 24 spikes during the backward pass,
+which correspond to the 24 attention layers.
+After the backward pass, it enters the optimizer step phase and
+the memory remains flat as AdamW updates the parameters.
+
+Forward pass, context length 1024:
+
+![Forward, ctx 1024](runs/memory_l40s-medium-forward-ctx=1024-warmup=5/memory_timeline.png)
+
+Full training step, context length 1024:
+
+![Train, ctx 1024](runs/memory_l40s-medium-train-ctx=1024-warmup=5/memory_timeline.png)
+
+* Medium model, FP32, batch size 4, one measured step after 5 warm-up steps, NVIDIA L40S. 
+Snapshots: `runs/memory_l40s-medium-<mode>-ctx=<ctx>-warmup=5/memory_snapshot.pickle`.
