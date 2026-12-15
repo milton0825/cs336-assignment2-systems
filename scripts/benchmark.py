@@ -16,6 +16,7 @@ Examples:
     uv run --frozen python -m scripts.benchmark --d-model 512 --d-ff 1344 --num-layers 4 --num-heads 16 --mode train --run-name tiny-train
     uv run --frozen python -m scripts.benchmark --size medium --mode forward --group nsys --nsys --nsys-bin /path/to/nsys
     uv run --frozen python -m scripts.benchmark --size medium --mode forward_backward --mixed-precision bf16
+    uv run --frozen python -m scripts.benchmark --size medium --mode train --measure-steps 1 --memory-snapshot
 """
 
 from __future__ import annotations
@@ -64,6 +65,9 @@ NSYS_STATS_REPORTS = ("cuda_gpu_kern_sum", "nvtx_sum", "nvtx_gpu_proj_sum")
 NSYS_ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV"}
 NSYS_ENV_KEEP_PREFIXES = ("CUDA_", "NVIDIA_", "NCCL_", "PYTORCH_", "TORCH_", "TRITON_", "OMP_", "MKL_", "LC_")
 
+# --memory-snapshot writes this file into the run dir.
+MEMORY_SNAPSHOT = "memory_snapshot.pickle"
+
 # Table 1 of the assignment handout.
 MODEL_SIZES: dict[str, dict[str, int]] = {
     "small": dict(d_model=768, d_ff=3072, num_layers=12, num_heads=12),
@@ -103,17 +107,15 @@ class BenchmarkConfig:
     # Profiling.
     nsys: bool = False
     nsys_bin: str = "nsys"
+    # Write a CUDA memory snapshot of the measured steps to runs/<run-name>/memory_snapshot.pickle
+    # (open it at https://pytorch.org/memory_viz).
+    memory_snapshot: bool = False
 
     def default_run_name(self) -> str:
         name = f"{self.size}-{self.mode}-ctx={self.context_length}-warmup={self.warmup_steps}"
         if self.mixed_precision:
             name += f"-{self.mixed_precision}"
         return name if self.group == "default" else f"{self.group}-{name}"
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
 
 
 def default_device() -> str:
@@ -158,6 +160,7 @@ def parse_args() -> BenchmarkConfig:
     prof = p.add_argument_group("profiling")
     prof.add_argument("--nsys", action="store_true", help="profile the measured steps with Nsight Systems; writes profile.nsys-rep and stats/ into the run dir (CUDA only)")
     prof.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
+    prof.add_argument("--memory-snapshot", action="store_true", help=f"record CUDA memory history during the measured steps and write runs/<run-name>/{MEMORY_SNAPSHOT} (CUDA only)")
 
     args = p.parse_args()
 
@@ -170,11 +173,6 @@ def parse_args() -> BenchmarkConfig:
     rest = {f.name: getattr(args, f.name) for f in fields(BenchmarkConfig) if f.name not in (*MODEL_DIMS, "size")}
     size = args.size if args.size and dims == preset else "custom"
     return BenchmarkConfig(**dims, size=size, **rest)
-
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
 
 
 def build_model(cfg: BenchmarkConfig) -> torch.nn.Module:
@@ -233,11 +231,6 @@ def nvtx_range(name: str, device: torch.device | str) -> Iterator[None]:
         yield
 
 
-# ---------------------------------------------------------------------------
-# Benchmark
-# ---------------------------------------------------------------------------
-
-
 def timed_step(
     cfg: BenchmarkConfig,
     model: torch.nn.Module,
@@ -287,13 +280,23 @@ def run_benchmark(cfg: BenchmarkConfig, logger: RunLogger) -> tuple[list[float],
             logger.log({"step": i, "phase": "warmup", "step_time_s": elapsed})
 
     timings = []
-
+    if cfg.memory_snapshot:
+        torch.cuda.memory._record_memory_history(max_entries=1000000)
     with nvtx_range(MEASURE_RANGE, cfg.device):
         for i in range(cfg.measure_steps):
             elapsed = timed_step(cfg, model, optimizer, x, y)
             print(f"step {i}: {elapsed:.4f} s")
             logger.log({"step": cfg.warmup_steps + i, "phase": "measure", "step_time_s": elapsed})
             timings.append(elapsed)
+
+    if cfg.memory_snapshot:
+        assert cfg.run_name is not None
+        snapshot = pathlib.Path(cfg.runs_dir) / cfg.run_name / MEMORY_SNAPSHOT
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        torch.cuda.memory._dump_snapshot(str(snapshot))
+        torch.cuda.memory._record_memory_history(enabled=None)
+        print(f"wrote memory snapshot {snapshot}")
+
     return timings, num_params
 
 
@@ -445,6 +448,8 @@ def main() -> None:
     cfg.run_name = cfg.run_name or cfg.default_run_name()
     print(cfg)
 
+    if cfg.memory_snapshot and torch.device(cfg.device).type != "cuda":
+        raise SystemExit("--memory-snapshot needs a CUDA device")
     if cfg.nsys and not os.environ.get(NSYS_CHILD_ENV):
         nsys_profile(cfg)
 
