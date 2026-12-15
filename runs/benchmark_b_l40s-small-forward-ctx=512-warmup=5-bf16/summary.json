@@ -1,0 +1,20 @@
+{
+  "run_name": "benchmark_b_l40s-small-forward-ctx=512-warmup=5-bf16",
+  "group": "benchmark_b_l40s",
+  "status": "ok",
+  "instance_type": null,
+  "host_cpus": 8,
+  "host_memory_bytes": 66505826304,
+  "gpu_count": 1,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47667740672,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "mean_s": 0.01881872509547975,
+  "std_s": 0.00014512715090142782,
+  "n": 10,
+  "num_params": 128625408,
+  "peak_memory_bytes": 1044635136,
+  "wallclock_s": 1.545,
+  "end_time": "2026-12-15T05:57:49"
+}
