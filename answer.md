@@ -168,3 +168,24 @@ Time is mostly spent on I/O instead of computation.
   * Masking (`torch.where`) only selects values: 0 FLOPs.
 * `final_matmul` also includes a 26.0 µs copy that makes a tensor contiguous before the weights · V matmul (124.4 µs).
 * Achieved TFLOP/s = FLOPs per call / GPU time per call.
+
+Problem (mixed_precision_accumulation): Mixed-Precision Accumulation (1 point)
+
+With fp16 accumulator. the error comes from rounding the running sum. 
+fp16 has fewer mantissa bits so its error grows faster than fp32.
+
+Keeping the accumulator in fp32 reduces error from 0.469% to 0.021%.
+
+```
+# Lowest error: 0.001%
+tensor(10.0001)
+
+# Highest error: 0.469%
+tensor(9.9531, dtype=torch.float16)
+
+# Error: 0.021%. Error comes from 0.01 rounding in fp16
+tensor(10.0021)
+
+# Same as above since PyTorch upcast implicitly.
+tensor(10.0021)
+```
