@@ -90,3 +90,55 @@ Time	Total Time	Instances	Avg	Med	Min	Max	StdDev	Name
 ```
 
 * This is a medium model at 512 context length.
+
+(c)
+
+The forward pass also spent non-trivial amount of runtime on
+element-wise operations such as:
+
+| Kernel | Source | GPU time (%) |
+|---|---|---|
+| `vectorized_elementwise_kernel<BUnaryFunctor<MulFunctor>>` | `attention_score`: `/ math.sqrt(d_k)` | 5.3 |
+| `vectorized_elementwise_kernel<BinaryFunctor<MulFunctor>>` | FFN: `x * sigmoid(x)` and `silu(w1(x)) * w3(x)` | 4.5 |
+| `vectorized_elementwise_kernel<exp_kernel_cuda>` | `softmax` (240), `cross_entropy` (10) | 4.0 |
+| `elementwise_kernel<CUDAFunctor_add>` | `softmax`: `x - max` (240), `cross_entropy` (20) | 3.4 |
+| `elementwise_kernel<where_kernel_impl>` | `masking`: `torch.where(mask, scores, -inf)` | 3.0 |
+
+* Medium model, forward only, context length 512, batch size 4, 10 measured steps, NVIDIA L40S. From `runs/nsys_l40s-medium-forward-ctx=512-warmup=5/stats/profile_cuda_gpu_kern_sum.csv`; GPU time (%) is the share of all kernel time in the measured steps.
+
+(d)
+
+The fraction of GPU time on matrix multiplication dropped 
+from 66.7% in forward pass to 49.8% in training step.
+
+We see new backward and optimizer operations taking share for GPU time:
+- Backward gradient element-wise kernels
+- AdamW's element wise kernels
+
+| Kernel | Source | GPU time (%) |
+|---|---|---|
+| `ampere_sgemm_128x64_tn` | Forward: all 7 linear layers per block (FFN `w1`/`w2`/`w3` and attention `q`/`k`/`v`/`output_proj`) | 17.1 |
+| `vectorized_elementwise_kernel<BinaryFunctor<MulFunctor>>` | Mostly backward: autograd elementwise gradients, incl. RMSNorm `ln1`/`ln2`; plus forward FFN `x * sigmoid(x)` and `silu(w1(x)) * w3(x)` | 10.2 |
+| `cutlass_80_simt_sgemm_256x128_8x4_nn_align1` | Backward: matmul gradients | 9.6 |
+| `cutlass_80_simt_sgemm_256x128_8x4_nt_align1` | Backward: matmul gradients | 8.6 |
+| `vectorized_elementwise_kernel<CUDAFunctor_add>` | Backward: gradient accumulation (~47%); AdamW `m`/`v` updates and `p -=` (~42%); forward residual adds and RoPE | 6.5 |
+| `vectorized_elementwise_kernel<AUnaryFunctor<MulFunctor>>` | AdamW (~98%): scalar × tensor, 6 per parameter (`alpha * wd * p`, `beta_1 * m`, `(1 - beta_1) * grad`, `beta_2 * v`, `(1 - beta_2) * grad²`, `alpha_t * m_t`) | 5.9 |
+| `elementwise_kernel<BinaryFunctor<DivFunctor>>` | Backward: softmax gradient (720 calls); forward: softmax `exp / sum` (240 calls) | 5.1 |
+| `ampere_sgemm_128x64_nn` | Backward: matmul gradients | 4.4 |
+| `cutlass_80_simt_sgemm_64x64_8x5_nt_align1` | Backward: matmul gradients | 4.3 |
+| `vectorized_elementwise_kernel<neg_kernel_cuda>` | Backward: negation in gradients (~89%) | 3.0 |
+| `elementwise_kernel<direct_copy_kernel_cuda>` | Backward: tensor copies (~89%); forward: attention reshapes / `final_matmul` | 2.6 |
+| `vectorized_elementwise_kernel<BUnaryFunctor<MulFunctor>>` | Forward: `attention_score` `/ math.sqrt(d_k)` (59%); backward: its gradient (41%) | 2.6 |
+| `elementwise_kernel<CUDAFunctor_add>` | Backward (58%); forward: softmax `x - max` (37%) | 2.2 |
+| `ampere_sgemm_128x128_nt` | Backward: matmul gradients | 1.9 |
+| `ampere_sgemm_128x128_nn` | Forward: `final_matmul` (attention weights · V) (53%); backward (47%) | 1.8 |
+| `elementwise_kernel<where_kernel_impl>` | Backward: masked gradient (52%); forward: `masking` (48%) | 1.8 |
+| `ampere_sgemm_128x128_tn` | Forward: `attention_score` (Q · Kᵀ) (42%) and `lm_head` (19%); backward (39%) | 1.7 |
+| `elementwise_kernel<BinaryFunctor<MulFunctor>>` | Backward (42%); forward: RoPE (32%) and RMSNorm `ln1`/`ln2` (14%) | 1.7 |
+| `reduce_kernel<sum>` | Backward: gradient reductions (84%); forward: softmax sum (12%) | 1.6 |
+| `vectorized_elementwise_kernel<exp_kernel_cuda>` | Forward: softmax (93%) and `cross_entropy` | 1.2 |
+| `vectorized_elementwise_kernel<sigmoid_backward_kernel_cuda>` | Backward: SiLU gradient | 1.2 |
+| `vectorized_elementwise_kernel<FillFunctor>` | AdamW: `torch.zeros_like` for `m`/`v` (66%); backward: zero-filled gradients (26%) | 1.0 |
+
+* Medium model, full training step (forward, backward, AdamW), context length 512, batch size 4, 10 measured steps, NVIDIA L40S. From `runs/nsys_l40s-medium-train-ctx=512-warmup=5/stats/profile_cuda_gpu_kern_sum.csv`; GPU time (%) is the share of all kernel time in the measured steps.
+
