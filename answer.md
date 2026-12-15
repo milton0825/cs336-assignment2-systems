@@ -260,3 +260,12 @@ Full training step, context length 1024:
 
 * Medium model, FP32, batch size 4, one measured step after 5 warm-up steps, NVIDIA L40S. 
 Snapshots: `runs/memory_l40s-medium-<mode>-ctx=<ctx>-warmup=5/memory_snapshot.pickle`.
+
+(b)
+
+| context length | forward peak (GB) | full training step peak (GB) |
+|---|---|---|
+| 128 | 1.77 | 7.01 |
+| 1024 | 2.88 | 30.89 |
+
+Medium model, FP32, batch size 4, NVIDIA L40S. Peak is `torch.cuda.max_memory_allocated` over the whole run (5 warm-up steps + 1 measured step), from `runs/memory_l40s-medium-<mode>-ctx=<ctx>-warmup=5/summary.json`.
