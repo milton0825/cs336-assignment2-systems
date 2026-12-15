@@ -142,3 +142,29 @@ We see new backward and optimizer operations taking share for GPU time:
 
 * Medium model, full training step (forward, backward, AdamW), context length 512, batch size 4, 10 measured steps, NVIDIA L40S. From `runs/nsys_l40s-medium-train-ctx=512-warmup=5/stats/profile_cuda_gpu_kern_sum.csv`; GPU time (%) is the share of all kernel time in the measured steps.
 
+(e)
+
+`scaled_dot_product_attention` spent 42% of GPU time on `softmax`
+and 25.4% on matmul. However, `softmax` has significantly
+less FLOPs per call (0.084 GFLOPs) than matmul (4.294 GFLOPs).
+Time is mostly spent on I/O instead of computation.
+
+| NVTX range | Operation | Kernel | GPU time per call (µs) | Share of `scaled_dot_product_attention` (%) | FLOPs per call (GFLOP) | Achieved TFLOP/s |
+|---|---|---|---|---|---|---|
+| `attention_score` | Q · Kᵀ matmul | `ampere_sgemm_128x128_tn` | 93.0 | 9.7 | 2.147 | 23.09 |
+| `attention_score` | `/ sqrt(d_k)` scale | `vectorized_elementwise_kernel<BUnaryFunctor<MulFunctor>>` | 192.5 | 20.1 | 0.017 | 0.09 |
+| **`attention_score` total** | | | **285.5** | **29.8** | **2.164** | **7.58** |
+| **`masking`** | | | **112.5** | **11.7** | **0** | **–** |
+| **`softmax`** | | | **402.6** | **42.0** | **0.084** | **0.21** |
+| **`final_matmul`** | | | **150.4** | **15.7** | **2.147** | **14.28** |
+| **`scaled_dot_product_attention`** | | | **959.3** | **100.0** | **4.396** | **4.58** |
+
+* Medium model, forward pass only, context length 512, batch size 4, 10 measured steps, NVIDIA L40S. Kernels are assigned to the NVTX range whose CPU push/pop encloses their launch; GPU time per call is the kernel's average over 240 calls (24 layers × 10 steps), from `runs/nsys_l40s-medium-forward-ctx=512-warmup=5/profile.nsys-rep`.
+* Range totals are sums of their kernels. The `scaled_dot_product_attention` row is the range's GPU-projected time (`profile_nvtx_gpu_proj_sum.csv`); the kernels sum to 951.0 µs, the rest is idle time between kernels.
+* FLOPs are counted analytically for one call (one layer, one step), with B = 4, H = 16, S = 512, d_k = 64:
+  * Each matmul: 2·B·H·S²·d_k = 2.147 GFLOP.
+  * Scale: 1 FLOP per element of the B·H·S×S score tensor = 0.017 GFLOP.
+  * Softmax: 5 FLOPs per element (max, subtract, exp, sum, divide) = 0.084 GFLOP.
+  * Masking (`torch.where`) only selects values: 0 FLOPs.
+* `final_matmul` also includes a 26.0 µs copy that makes a tensor contiguous before the weights · V matmul (124.4 µs).
+* Achieved TFLOP/s = FLOPs per call / GPU time per call.
