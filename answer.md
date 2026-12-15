@@ -269,3 +269,20 @@ Snapshots: `runs/memory_l40s-medium-<mode>-ctx=<ctx>-warmup=5/memory_snapshot.pi
 | 1024 | 2.88 | 30.89 |
 
 Medium model, FP32, batch size 4, NVIDIA L40S. Peak is `torch.cuda.max_memory_allocated` over the whole run (5 warm-up steps + 1 measured step), from `runs/memory_l40s-medium-<mode>-ctx=<ctx>-warmup=5/summary.json`.
+
+(c)
+
+Yes, mixed precision affects memory usage.
+
+The forward pass with BF16 uses more memory (6.17 GB vs. 4.40 GB with FP32). The parameters stay FP32,
+and autocast caches a BF16 copy of them, which adds memory overhead.
+
+A full training step with BF16 uses less memory (25.71 GB vs. 29.51 GB) because the activations
+saved for the backward pass are stored in BF16.
+
+| mode | FP32 peak (GB) | BF16 peak (GB) |
+|---|---|---|
+| forward | 4.40 | 6.17 |
+| full training step | 29.51 | 25.71 |
+
+Large model, context length 512, batch size 4, 5 warm-up and 10 measured steps, NVIDIA L40S. BF16 = `--mixed-precision bf16`. Peak is `torch.cuda.max_memory_allocated` over the whole run, from `runs/benchmark_b_l40s-large-<mode>-ctx=512-warmup=5[-bf16]/summary.json`.
