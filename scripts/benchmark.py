@@ -15,6 +15,7 @@ Examples:
     uv run --frozen python -m scripts.benchmark --size medium --mode train --group benchmark_b
     uv run --frozen python -m scripts.benchmark --d-model 512 --d-ff 1344 --num-layers 4 --num-heads 16 --mode train --run-name tiny-train
     uv run --frozen python -m scripts.benchmark --size medium --mode forward --group nsys --nsys --nsys-bin /path/to/nsys
+    uv run --frozen python -m scripts.benchmark --size medium --mode forward_backward --mixed-precision bf16
 """
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ from cs336_systems.tracking import RunLogger
 
 Mode = Literal["forward", "forward_backward", "train"]
 MODES: tuple[Mode, ...] = get_args(Mode)
+
+# --mixed-precision choices -> torch.autocast dtype.
+AUTOCAST_DTYPES: dict[str, torch.dtype] = {"bf16": torch.bfloat16}
 
 MODEL_DIMS = ("d_model", "d_ff", "num_layers", "num_heads")
 
@@ -85,6 +89,7 @@ class BenchmarkConfig:
     measure_steps: int = 10
     device: str = "cuda"
     seed: int = 0
+    mixed_precision: str | None = None  # key of AUTOCAST_DTYPES, or None for full FP32
     # AdamW hyperparameters (only used when mode == "train").
     lr: float = 1e-3
     beta1: float = 0.9
@@ -101,6 +106,8 @@ class BenchmarkConfig:
 
     def default_run_name(self) -> str:
         name = f"{self.size}-{self.mode}-ctx={self.context_length}-warmup={self.warmup_steps}"
+        if self.mixed_precision:
+            name += f"-{self.mixed_precision}"
         return name if self.group == "default" else f"{self.group}-{name}"
 
 
@@ -134,6 +141,7 @@ def parse_args() -> BenchmarkConfig:
     run.add_argument("--measure-steps", type=int, default=10)
     run.add_argument("--device", default=default_device())
     run.add_argument("--seed", type=int, default=0)
+    run.add_argument("--mixed-precision", choices=AUTOCAST_DTYPES, default=None, help="run forward pass and loss under torch.autocast with this dtype (default: full FP32)")
 
     opt = p.add_argument_group("AdamW (mode=train only)")
     opt.add_argument("--lr", type=float, default=1e-3)
@@ -143,7 +151,7 @@ def parse_args() -> BenchmarkConfig:
     opt.add_argument("--weight-decay", type=float, default=0.01)
 
     track = p.add_argument_group("experiment tracking")
-    track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>")
+    track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>[-<mixed-precision>]")
     track.add_argument("--runs-dir", default="runs")
     track.add_argument("--group", default="default", help="experiment group, e.g. benchmark_b")
 
@@ -208,6 +216,13 @@ def synchronize(device: str) -> None:
         torch.mps.synchronize()
 
 
+def autocast(cfg: BenchmarkConfig) -> contextlib.AbstractContextManager:
+    """torch.autocast with cfg.mixed_precision's dtype, or a no-op context for full FP32."""
+    if cfg.mixed_precision is None:
+        return contextlib.nullcontext()
+    return torch.autocast(device_type=torch.device(cfg.device).type, dtype=AUTOCAST_DTYPES[cfg.mixed_precision])
+
+
 @contextlib.contextmanager
 def nvtx_range(name: str, device: torch.device | str) -> Iterator[None]:
     """NVTX range `name` when `device` is CUDA; a no-op elsewhere (NVTX needs a CUDA build)."""
@@ -236,11 +251,14 @@ def timed_step(
 
     start = timeit.default_timer()
 
+    # Forward pass and loss run under autocast (if enabled); backward and the optimizer step run outside it.
     if cfg.mode == "forward":
-        with torch.no_grad():
+        with torch.no_grad(), autocast(cfg):
             cross_entropy(model(x), y)
     else:
-        cross_entropy(model(x), y).backward()
+        with autocast(cfg):
+            loss = cross_entropy(model(x), y)
+        loss.backward()
         if cfg.mode == "train":
             assert optimizer is not None
             optimizer.step()
@@ -283,7 +301,7 @@ def summarize(cfg: BenchmarkConfig, timings: list[float]) -> dict[str, float | i
     """Print and return the mean and sample standard deviation of per-step timings (given in seconds)."""
     mean = statistics.mean(timings)
     std = statistics.stdev(timings) if len(timings) > 1 else 0.0
-    print(f"size={cfg.size} mode={cfg.mode} ctx={cfg.context_length} device={cfg.device} warmup={cfg.warmup_steps}: mean {mean:.4f} s, std {std:.4f} s (n={len(timings)})")
+    print(f"size={cfg.size} mode={cfg.mode} ctx={cfg.context_length} device={cfg.device} warmup={cfg.warmup_steps} mixed_precision={cfg.mixed_precision}: mean {mean:.4f} s, std {std:.4f} s (n={len(timings)})")
     return {"mean_s": mean, "std_s": std, "n": len(timings)}
 
 
