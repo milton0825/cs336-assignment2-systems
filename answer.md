@@ -286,3 +286,9 @@ saved for the backward pass are stored in BF16.
 | full training step | 29.51 | 25.71 |
 
 Large model, context length 512, batch size 4, 5 warm-up and 10 measured steps, NVIDIA L40S. BF16 = `--mixed-precision bf16`. Peak is `torch.cuda.max_memory_allocated` over the whole run, from `runs/benchmark_b_l40s-large-<mode>-ctx=512-warmup=5[-bf16]/summary.json`.
+
+(d)
+
+Large model, context length 512, batch size 4, FP32: a residual-stream tensor has shape
+(batch, context length, d_model) = (4, 512, 1280), so its size is
+4 × 512 × 1280 × 4 B = 10,485,760 B = 10 MiB.
