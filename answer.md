@@ -305,3 +305,37 @@ derived from it.
 ??:0:method_vectorcall
 /mnt/custom-file-systems/efs/fs-04bf86d02daf87e14/cs336-assignment2-systems/cs336-basics/cs336_basics/model.py:520:forward
 ```
+
+(f)
+
+Full training step (forward, backward, AdamW), large model, FP32, context length 512:
+
+![Nsight Systems memory usage, train step](runs/nsys_mem_l40s-large-train-ctx=512-warmup=5/nsys_memory_train_step.png)
+
+Top 5 operations by memory saved for backward in one `TransformerBlock` (460.73 MiB total):
+
+| # | operation | tensor | MiB | % of block |
+|---|---|---|---|---|
+| 1 | `aten::exp` (attention softmax) | [4, 20, 512, 512] | 80.00 | 17.4 |
+| 2 | `aten::div` (attention softmax output) | [4, 20, 512, 512] | 80.00 | 17.4 |
+| 3 | `aten::bmm` (FFN `w1`) | [4, 512, 5120] | 40.00 | 8.7 |
+| 4 | `aten::sigmoid` (FFN SiLU) | [4, 512, 5120] | 40.00 | 8.7 |
+| 5 | `aten::mul` (FFN SiLU output) | [4, 512, 5120] | 40.00 | 8.7 |
+
+Together they are 280 MiB (60.9%). Two more FFN tensors (`w3` output and `silu · w3`) are also 40 MiB each.
+
+* Large model, FP32, context length 512, batch size 4, NVIDIA L40S. Layer 27's forward range, from `runs/nsys_mem_l40s-large-train-ctx=512-warmup=5/profile.nsys-rep` (`--nsys --nsys-memory`, caching allocator off). Saved = allocated inside the block and still alive when it ends; layers 5 and 18 give the same numbers.
+
+Memory of one `TransformerBlock` during the forward and backward passes:
+
+| phase | quantity | MiB |
+|---|---|---|
+| forward | memory change across the block (tensors saved for backward) | +460.73 |
+| backward | saved tensors freed | −450.73 |
+| backward | parameter gradients created (`.grad`, kept until the optimizer step) | +100.01 |
+| backward | transient input-gradient tensors (2 × 10 MiB, freed within 1 ms after the block) | +20.00 |
+| backward | net memory change across the block (sum of the three rows above) | −330.72 |
+| expected | parameter gradients: 26,216,960 params × 4 B | +100.01 |
+
+* Same profile and layer as above. Backward = the span of the block's autograd nodes (matched to its forward ops by `seq` id). Expected parameters per block: 4 · 1280² (attention) + 3 · 1280 · 5120 (FFN) + 2 · 1280 (norms) = 26,216,960.
+* The block saves 460.73 MiB but its backward frees only 450.73 MiB. The other 10 MiB is the block's output (the residual stream after `x + ffn(...)`), which is also the next block's input. The next block's backward uses it last, so it is freed there, 0.57 ms before this block's backward starts.
