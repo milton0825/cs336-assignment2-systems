@@ -8,7 +8,9 @@ Each run writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}
 
 With --nsys (CUDA only), the script re-runs itself under Nsight Systems, capturing
 only the measured steps, and also writes runs/<run-name>/profile.nsys-rep plus
-CSV stats (kernel and NVTX summaries) in runs/<run-name>/stats/.
+CSV stats (kernel and NVTX summaries) in runs/<run-name>/stats/. Add --nsys-memory to
+also record CUDA memory usage and PyTorch autograd NVTX ranges; it turns off PyTorch's
+caching allocator in the profiled process, so its timings are not meaningful.
 
 Examples:
     uv run --frozen python -m scripts.benchmark --size small --mode forward
@@ -17,6 +19,7 @@ Examples:
     uv run --frozen python -m scripts.benchmark --size medium --mode forward --group nsys --nsys --nsys-bin /path/to/nsys
     uv run --frozen python -m scripts.benchmark --size medium --mode forward_backward --mixed-precision bf16
     uv run --frozen python -m scripts.benchmark --size medium --mode train --measure-steps 1 --memory-snapshot
+    uv run --frozen python -m scripts.benchmark --size large --mode train --measure-steps 1 --nsys --nsys-memory
 """
 
 from __future__ import annotations
@@ -107,6 +110,8 @@ class BenchmarkConfig:
     # Profiling.
     nsys: bool = False
     nsys_bin: str = "nsys"
+    # With nsys: also track CUDA memory usage and autograd NVTX ranges (disables the caching allocator).
+    nsys_memory: bool = False
     # Write a CUDA memory snapshot of the measured steps to runs/<run-name>/memory_snapshot.pickle
     # (open it at https://pytorch.org/memory_viz).
     memory_snapshot: bool = False
@@ -160,6 +165,7 @@ def parse_args() -> BenchmarkConfig:
     prof = p.add_argument_group("profiling")
     prof.add_argument("--nsys", action="store_true", help="profile the measured steps with Nsight Systems; writes profile.nsys-rep and stats/ into the run dir (CUDA only)")
     prof.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
+    prof.add_argument("--nsys-memory", action="store_true", help="with --nsys: also record CUDA memory usage and PyTorch autograd NVTX ranges; disables PyTorch's caching allocator in the profiled process so every tensor allocation is visible (timings not meaningful)")
     prof.add_argument("--memory-snapshot", action="store_true", help=f"record CUDA memory history during the measured steps and write runs/<run-name>/{MEMORY_SNAPSHOT} (CUDA only)")
 
     args = p.parse_args()
@@ -419,7 +425,8 @@ def nsys_profile(cfg: BenchmarkConfig) -> None:
         cfg.nsys_bin, "profile",
         "-o", str(profile.with_suffix("")),
         "--trace=cuda,nvtx,osrt",
-        "--pytorch=functions-trace",
+        "--pytorch=functions-trace,autograd-shapes-nvtx" if cfg.nsys_memory else "--pytorch=functions-trace",
+        *(["--cuda-memory-usage=true"] if cfg.nsys_memory else []),
         "--capture-range=nvtx",
         f"--nvtx-capture={MEASURE_RANGE}",
         "--capture-range-end=stop",  # keep the benchmark running so it writes summary.json
@@ -429,7 +436,10 @@ def nsys_profile(cfg: BenchmarkConfig) -> None:
         sys.executable, sys.argv[0], *sys.argv[1:], "--run-name", cfg.run_name,
     ]  # fmt: skip
     print(" ".join(cmd))
-    child = subprocess.run(cmd, env=nsys_env())
+    env = nsys_env()
+    if cfg.nsys_memory:
+        env["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"  # nsys only sees cudaMalloc/cudaFree, not cached reuse
+    child = subprocess.run(cmd, env=env)
 
     if profile.exists():
         stats_dir = run_dir / "stats"
@@ -450,6 +460,8 @@ def main() -> None:
 
     if cfg.memory_snapshot and torch.device(cfg.device).type != "cuda":
         raise SystemExit("--memory-snapshot needs a CUDA device")
+    if cfg.nsys_memory and not cfg.nsys:
+        raise SystemExit("--nsys-memory needs --nsys")
     if cfg.nsys and not os.environ.get(NSYS_CHILD_ENV):
         nsys_profile(cfg)
 
