@@ -292,3 +292,16 @@ Large model, context length 512, batch size 4, 5 warm-up and 10 measured steps, 
 Large model, context length 512, batch size 4, FP32: a residual-stream tensor has shape
 (batch, context length, d_model) = (4, 512, 1280), so its size is
 4 × 512 × 1280 × 4 B = 10,485,760 B = 10 MiB.
+
+(e)
+
+The largest allocations are 80 MiB: the attention score matrix and the intermediate tensors
+derived from it.
+
+```
+/mnt/custom-file-systems/efs/fs-04bf86d02daf87e14/cs336-assignment2-systems/scripts/benchmark.py:381:annotated_scaled_dot_product_attention
+??:0:slot_tp_call
+/mnt/custom-file-systems/efs/fs-04bf86d02daf87e14/.uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/contextlib.py:85:inner
+??:0:method_vectorcall
+/mnt/custom-file-systems/efs/fs-04bf86d02daf87e14/cs336-assignment2-systems/cs336-basics/cs336_basics/model.py:520:forward
+```
