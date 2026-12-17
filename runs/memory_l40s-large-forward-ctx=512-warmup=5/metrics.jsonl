@@ -1,0 +1,6 @@
+{"wallclock_s": 6.526, "step": 0, "phase": "warmup", "step_time_s": 0.43410453299293295}
+{"wallclock_s": 6.729, "step": 1, "phase": "warmup", "step_time_s": 0.20221269701141864}
+{"wallclock_s": 6.932, "step": 2, "phase": "warmup", "step_time_s": 0.20275050000054762}
+{"wallclock_s": 7.134, "step": 3, "phase": "warmup", "step_time_s": 0.20216745699872263}
+{"wallclock_s": 7.337, "step": 4, "phase": "warmup", "step_time_s": 0.20265252797980793}
+{"wallclock_s": 7.54, "step": 5, "phase": "measure", "step_time_s": 0.2029586469870992}
