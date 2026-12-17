@@ -460,3 +460,29 @@ as FlashAttention.
 | 128 | 16384 | OOM | 59.804 | – | OOM | 161.559 | – |
 
 * `cs336_basics` `scaled_dot_product_attention` without and with `torch.compile`, no mask, batch size 8, no head dimension, FP32, NVIDIA L40S. Mean over 100 steps after 5 warm-up steps (compilation happens during warm-up). Speedup = uncompiled / compiled. From `runs/pytorch_attention_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8/summary.json` and `runs/torch_compile_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8-compiled/summary.json`.
+
+(b)
+
+Forward: compiling gives a 1.21–1.34× speedup for small to large models, but only 1.09× for xl.
+
+Forward-backward and training: forward-backward sees a 1.29–1.36× speedup and a full training step
+a 1.26–1.31× speedup for small to large models. Training gains slightly less because the AdamW
+optimizer step is not compiled. For xl, forward-backward is 1.18× faster, and training runs out of
+memory in both versions.
+
+| Model | Mode | Vanilla (ms) | Compiled (ms) | Speedup |
+|---|---|---|---|---|
+| small | forward | 31.44 | 23.50 | 1.34× |
+| small | forward_backward | 97.39 | 75.55 | 1.29× |
+| small | train | 109.97 | 87.20 | 1.26× |
+| medium | forward | 88.74 | 71.33 | 1.24× |
+| medium | forward_backward | 276.55 | 205.07 | 1.35× |
+| medium | train | 314.01 | 239.85 | 1.31× |
+| large | forward | 202.63 | 167.92 | 1.21× |
+| large | forward_backward | 613.49 | 449.71 | 1.36× |
+| large | train | 717.40 | 546.07 | 1.31× |
+| xl | forward | 534.07 | 490.21 | 1.09× |
+| xl | forward_backward | 1543.95 | 1312.80 | 1.18× |
+| xl | train | OOM | OOM | – |
+
+* `BasicsTransformerLM` without and with `torch.compile(model)`, FP32, context length 512, batch size 4, NVIDIA L40S. Mean time per step over 10 measured steps after 5 warm-up steps (compilation happens during warm-up). `train` = forward + backward + AdamW step (the optimizer is not compiled). Speedup = vanilla / compiled. From `runs/benchmark_b_l40s-<size>-<mode>-ctx=512-warmup=5/summary.json` and `runs/torch_compile_b_l40s-<size>-<mode>-ctx=512-warmup=5-compiled/summary.json`.
