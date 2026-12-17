@@ -381,3 +381,51 @@ It is significantly lower than the peak memory without checkpointing at 29.51 GB
 | 512 | every 3 blocks | ok | 0.899 | 17.17 |
 
 * Large model, full training step, batch 4, FP32, L40S (48 GB). Without checkpointing, ctx 2048 and 1024 OOM, so C = 512.
+
+## Problem (pytorch_attention): PyTorch Attention Benchmarking (2 points)
+
+
+(a)
+
+We get OOM errors at sequence length 16384 for every d_model. The smallest configuration
+that runs out of memory is d_model = 16, T = 16384, B = 8. The memory saved for backward after
+the forward pass is:
+
+(2·B·T² + 3·B·T·d + B·T) × 4 bytes ≈ 16 GiB
+
+In the backward pass, the peak is roughly:
+
+(5·B·T² + O(B·T·d)) × 4 bytes ≈ 40 GiB
+
+which exceeds the L40S GPU memory of 44.4 GiB when including CUDA and PyTorch's own memory overhead.
+
+The memory saved for backward grows quadratically with the sequence length, since the T² term
+dominates the memory footprint as the sequence length grows. To eliminate this memory cost, we
+need to remove the 2·B·T² term by never materializing the full T×T matrix, with methods such
+as FlashAttention.
+
+
+| d_model | seq_len | status | forward (ms) | backward (ms) | memory before backward (MiB) |
+|---|---|---|---|---|---|
+| 16 | 256 | ok | 0.251 | 0.496 | 21.1 |
+| 16 | 1024 | ok | 0.365 | 1.083 | 83.8 |
+| 16 | 4096 | ok | 9.844 | 24.629 | 1054.6 |
+| 16 | 8192 | ok | 38.697 | 97.146 | 4141.0 |
+| 16 | 16384 | OOM | – | – | – |
+| 32 | 256 | ok | 0.264 | 0.534 | 22.0 |
+| 32 | 1024 | ok | 0.377 | 1.091 | 87.3 |
+| 32 | 4096 | ok | 9.883 | 24.703 | 1068.6 |
+| 32 | 8192 | ok | 38.832 | 97.355 | 4169.0 |
+| 32 | 16384 | OOM | – | – | – |
+| 64 | 256 | ok | 0.257 | 0.525 | 23.8 |
+| 64 | 1024 | ok | 0.394 | 1.112 | 94.3 |
+| 64 | 4096 | ok | 9.964 | 24.843 | 1096.6 |
+| 64 | 8192 | ok | 39.119 | 97.701 | 4225.0 |
+| 64 | 16384 | OOM | – | – | – |
+| 128 | 256 | ok | 0.256 | 0.505 | 27.3 |
+| 128 | 1024 | ok | 0.429 | 1.174 | 108.3 |
+| 128 | 4096 | ok | 10.277 | 25.235 | 1152.6 |
+| 128 | 8192 | ok | 40.176 | 99.129 | 4337.0 |
+| 128 | 16384 | OOM | – | – | – |
+
+* `cs336_basics` `scaled_dot_product_attention`, no mask, batch size 8, no head dimension, FP32, NVIDIA L40S. Mean over 100 steps after 5 warm-up steps. Memory before backward is `torch.cuda.memory_allocated` after the forward pass. From `runs/pytorch_attention_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8/summary.json`.
