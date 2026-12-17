@@ -395,9 +395,11 @@ the forward pass is:
 
 In the backward pass, the peak is roughly:
 
-(5·B·T² + O(B·T·d)) × 4 bytes ≈ 40 GiB
+(6·B·T² + O(B·T·d)) × 4 bytes ≈ 48 GiB
 
-which exceeds the L40S GPU memory of 44.4 GiB when including CUDA and PyTorch's own memory overhead.
+which exceeds the L40S GPU memory of 44.4 GiB. The factor of 6 is measured at T = 8192, where the
+peak is 12.05 GiB, or 6 T×T tensors of 2 GiB each: the 2 saved for backward, plus dP, the gradient
+for `exp`, and the temporaries of the softmax divide's backward.
 
 The memory saved for backward grows quadratically with the sequence length, since the T² term
 dominates the memory footprint as the sequence length grows. To eliminate this memory cost, we
@@ -429,3 +431,32 @@ as FlashAttention.
 | 128 | 16384 | OOM | – | – | – |
 
 * `cs336_basics` `scaled_dot_product_attention`, no mask, batch size 8, no head dimension, FP32, NVIDIA L40S. Mean over 100 steps after 5 warm-up steps. Memory before backward is `torch.cuda.memory_allocated` after the forward pass. From `runs/pytorch_attention_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8/summary.json`.
+
+## Problem (torch_compile): Torch Compile (2 points)
+
+(a)
+
+| d_model | seq_len | forward, uncompiled (ms) | forward, compiled (ms) | forward speedup | backward, uncompiled (ms) | backward, compiled (ms) | backward speedup |
+|---|---|---|---|---|---|---|---|
+| 16 | 256 | 0.251 | 0.220 | 1.14× | 0.496 | 0.364 | 1.36× |
+| 16 | 1024 | 0.365 | 0.307 | 1.19× | 1.083 | 0.803 | 1.35× |
+| 16 | 4096 | 9.844 | 3.503 | 2.81× | 24.629 | 9.520 | 2.59× |
+| 16 | 8192 | 38.697 | 13.318 | 2.91× | 97.146 | 37.886 | 2.56× |
+| 16 | 16384 | OOM | 54.309 | – | OOM | 152.006 | – |
+| 32 | 256 | 0.264 | 0.214 | 1.23× | 0.534 | 0.467 | 1.14× |
+| 32 | 1024 | 0.377 | 0.314 | 1.20× | 1.091 | 0.807 | 1.35× |
+| 32 | 4096 | 9.883 | 3.531 | 2.80× | 24.703 | 9.594 | 2.57× |
+| 32 | 8192 | 38.832 | 13.541 | 2.87× | 97.355 | 37.937 | 2.57× |
+| 32 | 16384 | OOM | 54.897 | – | OOM | 151.923 | – |
+| 64 | 256 | 0.257 | 0.226 | 1.14× | 0.525 | 0.362 | 1.45× |
+| 64 | 1024 | 0.394 | 0.347 | 1.14× | 1.112 | 0.820 | 1.35× |
+| 64 | 4096 | 9.964 | 3.633 | 2.74× | 24.843 | 9.749 | 2.55× |
+| 64 | 8192 | 39.119 | 13.739 | 2.85× | 97.701 | 38.386 | 2.55× |
+| 64 | 16384 | OOM | 55.193 | – | OOM | 154.005 | – |
+| 128 | 256 | 0.256 | 0.219 | 1.17× | 0.505 | 0.455 | 1.11× |
+| 128 | 1024 | 0.429 | 0.381 | 1.13× | 1.174 | 0.858 | 1.37× |
+| 128 | 4096 | 10.277 | 3.916 | 2.62× | 25.235 | 10.160 | 2.48× |
+| 128 | 8192 | 40.176 | 14.800 | 2.71× | 99.129 | 39.747 | 2.49× |
+| 128 | 16384 | OOM | 59.804 | – | OOM | 161.559 | – |
+
+* `cs336_basics` `scaled_dot_product_attention` without and with `torch.compile`, no mask, batch size 8, no head dimension, FP32, NVIDIA L40S. Mean over 100 steps after 5 warm-up steps (compilation happens during warm-up). Speedup = uncompiled / compiled. From `runs/pytorch_attention_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8/summary.json` and `runs/torch_compile_l40s-forward_backward-d=<d_model>-seq=<seq_len>-bs=8-compiled/summary.json`.
