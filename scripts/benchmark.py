@@ -21,6 +21,7 @@ Examples:
     uv run --frozen python -m scripts.benchmark --size medium --mode train --measure-steps 1 --memory-snapshot
     uv run --frozen python -m scripts.benchmark --size large --mode train --measure-steps 1 --nsys --nsys-memory
     uv run --frozen python -m scripts.benchmark --size large --mode train --context-length 2048 --checkpoint-blocks 1
+    uv run --frozen python -m scripts.benchmark --size medium --mode train --compile
 """
 
 from __future__ import annotations
@@ -103,6 +104,8 @@ class BenchmarkConfig:
     # checkpoint call, or each block's attention and FFN sublayers separately.
     checkpoint_blocks: int | None = None
     checkpoint_sublayers: bool = False
+    # torch.compile the whole model (compilation happens during the warm-up steps).
+    compile: bool = False
     # AdamW hyperparameters (only used when mode == "train").
     lr: float = 1e-3
     beta1: float = 0.9
@@ -130,6 +133,8 @@ class BenchmarkConfig:
             name += f"-ckpt={self.checkpoint_blocks}"
         elif self.checkpoint_sublayers:
             name += "-ckpt=sublayers"
+        if self.compile:
+            name += "-compiled"
         return name if self.group == "default" else f"{self.group}-{name}"
 
 
@@ -161,6 +166,7 @@ def parse_args() -> BenchmarkConfig:
     run.add_argument("--mixed-precision", choices=AUTOCAST_DTYPES, default=None, help="run forward pass and loss under torch.autocast with this dtype (default: full FP32)")
     ckpt = run.add_mutually_exclusive_group()
     ckpt.add_argument("--checkpoint-blocks", type=int, default=None, metavar="K", help="activation checkpointing: wrap every K consecutive TransformerBlocks in one torch.utils.checkpoint call (default: none)")
+    run.add_argument("--compile", action="store_true", help="torch.compile the whole model; compilation happens during the warm-up steps")
     ckpt.add_argument("--checkpoint-sublayers", action="store_true", help="activation checkpointing: checkpoint each block's attention and FFN sublayers separately")
 
     opt = p.add_argument_group("AdamW (mode=train only)")
@@ -171,7 +177,7 @@ def parse_args() -> BenchmarkConfig:
     opt.add_argument("--weight-decay", type=float, default=0.01)
 
     track = p.add_argument_group("experiment tracking")
-    track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>[-<mixed-precision>]")
+    track.add_argument("--run-name", default=None, help="default: [<group>-]<size>-<mode>-ctx=<ctx>-warmup=<warmup>[-<mixed-precision>][-ckpt=<K>|-ckpt=sublayers][-compiled]")
     track.add_argument("--runs-dir", default="runs")
     track.add_argument("--group", default="default", help="experiment group, e.g. benchmark_b")
 
@@ -205,7 +211,8 @@ def build_model(cfg: BenchmarkConfig) -> torch.nn.Module:
         d_ff=cfg.d_ff,
     )
     apply_checkpointing(cfg, model)
-    return model.to(cfg.device)
+    model = model.to(cfg.device)
+    return torch.compile(model) if cfg.compile else model
 
 
 class CheckpointedSegment(nn.Module):
@@ -527,7 +534,8 @@ def main() -> None:
     if cfg.nsys and not os.environ.get(NSYS_CHILD_ENV):
         nsys_profile(cfg)
 
-    if cfg.device == 'cuda':
+    # The NVTX-annotated attention is skipped under --compile so it doesn't break the compiled graph.
+    if cfg.device == 'cuda' and not cfg.compile:
         cs336_basics.model.scaled_dot_product_attention = annotated_scaled_dot_product_attention
 
     hardware = device_info(cfg.device)
