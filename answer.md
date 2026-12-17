@@ -359,3 +359,25 @@ recursive(x, N)
 
 Peak memory is O(1): one block's residuals and a checkpoint as each nested checkpoint saves the same input. 
 Compute is O(N^2): N nested layer and O(N) compute per nested layer
+
+(b)
+
+Strategy: checkpoint each transformer block. The peak memory usage is the residuals of one block plus
+the N saved block inputs.
+
+Reasoning: a transformer block's residuals are much larger than a checkpoint's saved input, so we should
+use checkpointing to minimize the number of blocks' residuals saved at the same time to reduce the peak.
+
+Experimentation shows that checkpointing one block has the lowest peak memory at 16.43 GB,
+tied with per-sublayer checkpointing.
+It is significantly lower than the peak memory without checkpointing at 29.51 GB.
+
+| ctx | checkpointing | status | step time (s) | peak memory (GB) |
+|---|---|---|---|---|
+| 512 | none | ok | 0.707 | 29.51 |
+| 512 | each sublayer (attn, FFN) | ok | 0.866 | 16.43 |
+| 512 | each block | ok | 0.877 | 16.43 |
+| 512 | every 2 blocks | ok | 0.892 | 16.79 |
+| 512 | every 3 blocks | ok | 0.899 | 17.17 |
+
+* Large model, full training step, batch 4, FP32, L40S (48 GB). Without checkpointing, ctx 2048 and 1024 OOM, so C = 512.
