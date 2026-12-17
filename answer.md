@@ -339,3 +339,23 @@ Memory of one `TransformerBlock` during the forward and backward passes:
 
 * Same profile and layer as above. Backward = the span of the block's autograd nodes (matched to its forward ops by `seq` id). Expected parameters per block: 4 · 1280² (attention) + 3 · 1280 · 5120 (FFN) + 2 · 1280 (norms) = 26,216,960.
 * The block saves 460.73 MiB but its backward frees only 450.73 MiB. The other 10 MiB is the block's output (the residual stream after `x + ffn(...)`), which is also the next block's input. The next block's backward uses it last, so it is freed there, 0.57 ms before this block's backward starts.
+
+## Problem (gradient_checkpointing): Memory-Optimal Gradient Checkpointing (4 points)
+
+(a)
+
+Strategy: at each nested layer we do nested checkpoint for first n-1 blocks and run the last block
+```python
+
+def recursive(x, n):
+  if n == 1:
+    return block(x)
+
+  x = checkpoint(recursive, x, n-1, use_reentrant=False)
+  return block(x)
+
+recursive(x, N)
+```
+
+Peak memory is O(1): one block's residuals and a checkpoint as each nested checkpoint saves the same input. 
+Compute is O(N^2): N nested layer and O(N) compute per nested layer
