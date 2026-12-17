@@ -1,0 +1,21 @@
+{
+  "run_name": "torch_compile_l40s-forward_backward-d=32-seq=1024-bs=8-compiled",
+  "group": "torch_compile_l40s",
+  "instance_type": null,
+  "host_cpus": 8,
+  "host_memory_bytes": 66505826304,
+  "gpu_count": 1,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47667740672,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "status": "ok",
+  "forward_mean_s": 0.0003138534282334149,
+  "forward_total_s": 0.03138534282334149,
+  "backward_mean_s": 0.0008073487796355039,
+  "backward_total_s": 0.08073487796355039,
+  "memory_before_backward_bytes": 91619328,
+  "peak_memory_bytes": 224657408,
+  "wallclock_s": 9.455,
+  "end_time": "2026-12-17T20:18:30"
+}
