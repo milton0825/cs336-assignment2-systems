@@ -20,6 +20,7 @@ Examples:
     uv run --frozen python -m scripts.benchmark --size medium --mode forward_backward --mixed-precision bf16
     uv run --frozen python -m scripts.benchmark --size medium --mode train --measure-steps 1 --memory-snapshot
     uv run --frozen python -m scripts.benchmark --size large --mode train --measure-steps 1 --nsys --nsys-memory
+    uv run --frozen python -m scripts.benchmark --size large --mode train --context-length 2048 --checkpoint-blocks 1
 """
 
 from __future__ import annotations
@@ -41,7 +42,8 @@ from typing import Literal, get_args
 import torch
 from einops import einsum
 from jaxtyping import Bool, Float
-from torch import Tensor
+from torch import Tensor, nn
+from torch.utils.checkpoint import checkpoint
 
 import cs336_basics
 from cs336_basics.model import BasicsTransformerLM
@@ -97,6 +99,10 @@ class BenchmarkConfig:
     device: str = "cuda"
     seed: int = 0
     mixed_precision: str | None = None  # key of AUTOCAST_DTYPES, or None for full FP32
+    # Activation checkpointing (one level, no nesting): every K consecutive blocks per
+    # checkpoint call, or each block's attention and FFN sublayers separately.
+    checkpoint_blocks: int | None = None
+    checkpoint_sublayers: bool = False
     # AdamW hyperparameters (only used when mode == "train").
     lr: float = 1e-3
     beta1: float = 0.9
@@ -120,6 +126,10 @@ class BenchmarkConfig:
         name = f"{self.size}-{self.mode}-ctx={self.context_length}-warmup={self.warmup_steps}"
         if self.mixed_precision:
             name += f"-{self.mixed_precision}"
+        if self.checkpoint_blocks:
+            name += f"-ckpt={self.checkpoint_blocks}"
+        elif self.checkpoint_sublayers:
+            name += "-ckpt=sublayers"
         return name if self.group == "default" else f"{self.group}-{name}"
 
 
@@ -149,6 +159,9 @@ def parse_args() -> BenchmarkConfig:
     run.add_argument("--device", default=default_device())
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--mixed-precision", choices=AUTOCAST_DTYPES, default=None, help="run forward pass and loss under torch.autocast with this dtype (default: full FP32)")
+    ckpt = run.add_mutually_exclusive_group()
+    ckpt.add_argument("--checkpoint-blocks", type=int, default=None, metavar="K", help="activation checkpointing: wrap every K consecutive TransformerBlocks in one torch.utils.checkpoint call (default: none)")
+    ckpt.add_argument("--checkpoint-sublayers", action="store_true", help="activation checkpointing: checkpoint each block's attention and FFN sublayers separately")
 
     opt = p.add_argument_group("AdamW (mode=train only)")
     opt.add_argument("--lr", type=float, default=1e-3)
@@ -191,7 +204,54 @@ def build_model(cfg: BenchmarkConfig) -> torch.nn.Module:
         num_heads=cfg.num_heads,
         d_ff=cfg.d_ff,
     )
+    apply_checkpointing(cfg, model)
     return model.to(cfg.device)
+
+
+class CheckpointedSegment(nn.Module):
+    """Consecutive TransformerBlocks run under a single checkpoint call: only the segment's
+    input is saved in the forward pass, and the blocks are recomputed in the backward pass."""
+
+    def __init__(self, blocks: list[nn.Module]):
+        super().__init__()
+        self.blocks = nn.ModuleList(blocks)
+
+    def _run(self, x: Tensor) -> Tensor:
+        for block in self.blocks:
+            x = block(x)
+        return x
+
+    def forward(self, x: Tensor) -> Tensor:
+        return checkpoint(self._run, x, use_reentrant=False)
+
+
+class CheckpointedSublayers(nn.Module):
+    """A TransformerBlock whose attention and FFN sublayers are checkpointed separately.
+    Mirrors cs336_basics TransformerBlock.forward (pre-norm, residual adds)."""
+
+    def __init__(self, block: nn.Module):
+        super().__init__()
+        self.block = block
+
+    def _attn(self, x: Tensor) -> Tensor:
+        return x + self.block.attn(self.block.ln1(x))
+
+    def _ffn(self, x: Tensor) -> Tensor:
+        return x + self.block.ffn(self.block.ln2(x))
+
+    def forward(self, x: Tensor) -> Tensor:
+        x = checkpoint(self._attn, x, use_reentrant=False)
+        return checkpoint(self._ffn, x, use_reentrant=False)
+
+
+def apply_checkpointing(cfg: BenchmarkConfig, model: BasicsTransformerLM) -> None:
+    """Replace model.layers with checkpointed wrappers per cfg (no-op when checkpointing is off)."""
+    blocks = list(model.layers)
+    if cfg.checkpoint_blocks:
+        k = cfg.checkpoint_blocks
+        model.layers = nn.ModuleList(CheckpointedSegment(blocks[i : i + k]) for i in range(0, len(blocks), k))
+    elif cfg.checkpoint_sublayers:
+        model.layers = nn.ModuleList(CheckpointedSublayers(block) for block in blocks)
 
 
 def build_optimizer(cfg: BenchmarkConfig, model: torch.nn.Module) -> torch.optim.Optimizer:
@@ -460,6 +520,8 @@ def main() -> None:
 
     if cfg.memory_snapshot and torch.device(cfg.device).type != "cuda":
         raise SystemExit("--memory-snapshot needs a CUDA device")
+    if cfg.checkpoint_blocks is not None and cfg.checkpoint_blocks < 1:
+        raise SystemExit("--checkpoint-blocks must be >= 1")
     if cfg.nsys_memory and not cfg.nsys:
         raise SystemExit("--nsys-memory needs --nsys")
     if cfg.nsys and not os.environ.get(NSYS_CHILD_ENV):
