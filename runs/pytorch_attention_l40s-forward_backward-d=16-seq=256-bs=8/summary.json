@@ -1,0 +1,21 @@
+{
+  "run_name": "pytorch_attention_l40s-forward_backward-d=16-seq=256-bs=8",
+  "group": "pytorch_attention_l40s",
+  "instance_type": null,
+  "host_cpus": 8,
+  "host_memory_bytes": 66505826304,
+  "gpu_count": 1,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47667740672,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "status": "ok",
+  "forward_mean_s": 0.00025118861929513515,
+  "forward_total_s": 0.025118861929513514,
+  "backward_mean_s": 0.0004960088909137994,
+  "backward_total_s": 0.04960088909137994,
+  "memory_before_backward_bytes": 22175744,
+  "peak_memory_bytes": 30695424,
+  "wallclock_s": 0.35,
+  "end_time": "2026-12-17T05:53:35"
+}

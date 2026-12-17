@@ -1,0 +1,1 @@
+{"wallclock_s": 14.508, "status": "ok", "forward_mean_s": 0.038832485401071606, "forward_total_s": 3.883248540107161, "backward_mean_s": 0.09735508897167165, "backward_total_s": 9.735508897167165, "memory_before_backward_bytes": 4371513344, "peak_memory_bytes": 12969836544}
