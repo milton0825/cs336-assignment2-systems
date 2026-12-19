@@ -2,6 +2,7 @@
 
 (b) FlashAttentionTriton: same interface as FlashAttentionPytorch, but forward launches
     flash_fwd_kernel (Algorithm 1) instead of looping in PyTorch.
+(c) is_causal: optional flag (default False) that masks keys after each query with -1e6.
 
 Kept in its own module because Triton is only installed on the GPU host; importing
 cs336_systems.flash_attention must keep working on CPU-only machines.
@@ -46,6 +47,7 @@ def flash_fwd_kernel(
     D: tl.constexpr,
     B_q: tl.constexpr,
     B_k: tl.constexpr,
+    is_causal: tl.constexpr,
 ):
     # Program indices: one program per (query tile, batch index).
     query_tile_index = tl.program_id(0)
@@ -121,6 +123,19 @@ def flash_fwd_kernel(
         #   TODO: line 9: S_ij = Q_i @ K^(j)^T * scale   (tl.dot, tl.trans).
         S_ij = tl.dot(Q_i, tl.trans(K_j)) * scale
 
+        # (c) Causal mask, before the running max (line 10) so masked scores never become the max.
+        if is_causal:
+            # TODO: query index vector (B_q,): this program's global query rows (tl.arange + tile offset).
+            q_idx = query_tile_index * B_q + tl.arange(0, B_q)
+            # TODO: key index vector (B_k,): key tile j's global key columns.
+            k_idx = j * B_k + tl.arange(0, B_k)
+            # TODO: square mask (B_q, B_k) by comparing them with broadcasting ([:, None], [None, :]);
+            #       a query may attend only to keys at or before its own position.
+            mask = q_idx[:, None] >= k_idx[None, :]  # (B_q, B_k)
+
+            # TODO: add -1e6 to the masked-out entries of S_ij (tl.where).
+            S_ij = tl.where(mask, S_ij, S_ij - 1e6)
+
         #   TODO: line 10: new running max m_i.
         m_i_old = m_i  # keep the previous max: lines 12-13 rescale by exp(m_i_old - m_i)
         m_i = tl.maximum(m_i, tl.max(S_ij, axis=1))
@@ -159,7 +174,7 @@ class FlashAttentionTriton(torch.autograd.Function):
             Q: (*B, N_q, d), any number of leading batch dims
             K: (*B, N_k, d)
             V: (*B, N_k, d)
-            is_causal: used in part (c).
+            is_causal: if True, query i attends only to keys j <= i (part c). Defaults to False.
 
         Returns:
             O: (*B, N_q, d). Saves L (*B, N_q), Q, K, V, O for backward.
@@ -220,6 +235,7 @@ class FlashAttentionTriton(torch.autograd.Function):
             d,
             B_q,
             B_k,
+            is_causal,
         )
 
         # TODO: save L, Q, K, V, O for backward (L must be the only saved tensor of shape (*B, N_q)),
