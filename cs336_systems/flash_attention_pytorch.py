@@ -39,10 +39,10 @@ def _flash_backward(
     """
     d = Q.shape[-1]
 
-    # TODO: D = rowsum(O ∘ dO), shape (B, N_q). Equal to rowsum(P ∘ dP).
+    # D = rowsum(O ∘ dO), shape (B, N_q). Equal to rowsum(P ∘ dP).
     D = (O * dO).sum(dim=-1)  # (B, N_q)
 
-    # TODO: Equation 13: S = Q K^T / sqrt(d).
+    # Equation 13: S = Q K^T / sqrt(d).
     S = einops.einsum(Q, K, "B N_q d, B N_k d -> B N_q N_k") / math.sqrt(d)  # (B N_q N_k)
 
     # Causal mask, exactly as in the forward pass: add -1e6 where key > query.
@@ -52,22 +52,22 @@ def _flash_backward(
         mask = q_idx[:, None] >= k_idx[None, :]  # (N_q, N_k)
         S = torch.where(mask, S, S - 1e6)
 
-    # TODO: Equation 14: P = exp(S - L), with L broadcast over the key axis.
+    # Equation 14: P = exp(S - L), with L broadcast over the key axis.
     P = torch.exp(S - L[..., None])  # (B N_q N_k)
 
-    # TODO: Equation 15: dV = P^T dO.
+    # Equation 15: dV = P^T dO.
     dV = einops.einsum(P, dO, "B N_q N_k, B N_q d -> B N_k d")
 
-    # TODO: Equation 16: dP = dO V^T.
+    # Equation 16: dP = dO V^T.
     dP = einops.einsum(dO, V, "B N_q d, B N_k d -> B N_q N_k")
 
-    # TODO: Equation 17: dS = P ∘ (dP - D), with D broadcast over the key axis.
+    # Equation 17: dS = P ∘ (dP - D), with D broadcast over the key axis.
     dS = P * (dP - D[..., None])
 
-    # TODO: Equation 18: dQ = dS K / sqrt(d).
+    # Equation 18: dQ = dS K / sqrt(d).
     dQ = einops.einsum(dS, K, "B N_q N_k, B N_k d -> B N_q d") / math.sqrt(d)
 
-    # TODO: Equation 19: dK = dS^T Q / sqrt(d).
+    # Equation 19: dK = dS^T Q / sqrt(d).
     dK = einops.einsum(dS, Q, "B N_q N_k, B N_q d -> B N_k d") / math.sqrt(d)
 
     return dQ, dK, dV
