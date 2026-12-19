@@ -1,0 +1,22 @@
+{
+  "run_name": "flash_benchmarking_l40s-pytorch-d=128-seq=512-bfloat16-causal-bs=1",
+  "group": "flash_benchmarking_l40s",
+  "instance_type": null,
+  "host_cpus": 16,
+  "host_memory_bytes": 133268512768,
+  "gpu_count": 1,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47719186432,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "status": "ok",
+  "forward_ms": 0.04582044501448908,
+  "forward_status": "ok",
+  "backward_ms": 0.14462201927126067,
+  "backward_status": "ok",
+  "forward_backward_ms": 0.454887558625439,
+  "forward_backward_status": "ok",
+  "peak_memory_bytes": 290460672,
+  "wallclock_s": 0.761,
+  "end_time": "2026-12-19T07:16:50"
+}

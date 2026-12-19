@@ -1,0 +1,22 @@
+{
+  "run_name": "flash_benchmarking_l40s-flash_triton-d=32-seq=8192-bfloat16-causal-bs=1",
+  "group": "flash_benchmarking_l40s",
+  "instance_type": null,
+  "host_cpus": 16,
+  "host_memory_bytes": 133268512768,
+  "gpu_count": 1,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47719186432,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "status": "ok",
+  "forward_ms": 0.12191879004240036,
+  "forward_status": "ok",
+  "backward_ms": 1.837920000919929,
+  "backward_status": "ok",
+  "forward_backward_ms": 1.9425134550441394,
+  "forward_backward_status": "ok",
+  "peak_memory_bytes": 683868160,
+  "wallclock_s": 10.743,
+  "end_time": "2026-12-19T06:48:38"
+}
