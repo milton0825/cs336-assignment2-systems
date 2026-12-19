@@ -30,8 +30,10 @@ def get_flashattention_autograd_function_triton() -> type:
     Returns:
         A class object (not an instance of the class)
     """
-    # For example: return MyTritonFlashAttentionAutogradFunctionClass
-    raise NotImplementedError
+    # Imported here so the module loads on machines without Triton.
+    from cs336_systems.flash_attention_triton import FlashAttentionTriton
+
+    return FlashAttentionTriton
 
 
 def get_ddp(module: torch.nn.Module) -> torch.nn.Module:
