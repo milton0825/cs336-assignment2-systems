@@ -1,6 +1,8 @@
 """FlashAttention-2 as torch.autograd.Function subclasses.
 
 (a) FlashAttentionPytorch: tiled forward pass (Algorithm 1) in pure PyTorch, no Triton.
+flash_backward: backward pass with recomputation (Equations 13-19), plain PyTorch under
+    torch.compile. Shared by FlashAttentionPytorch and FlashAttentionTriton.
 """
 
 import math
@@ -11,6 +13,63 @@ import torch
 # Tile sizes B_q and B_k. The handout requires at least 16 x 16; tests use powers of 2 >= 16.
 Q_TILE_SIZE = 16
 K_TILE_SIZE = 16
+
+
+def _flash_backward(
+    Q: torch.Tensor,
+    K: torch.Tensor,
+    V: torch.Tensor,
+    O: torch.Tensor,  # noqa: E741
+    dO: torch.Tensor,
+    L: torch.Tensor,
+    is_causal: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    Backward pass with recomputation: rebuild P from Q, K and L instead of storing it.
+
+    Args:
+        Q: (B, N_q, d)
+        K, V: (B, N_k, d)
+        O, dO: (B, N_q, d)
+        L: (B, N_q), the logsumexp saved by the forward pass
+        is_causal: apply the same causal mask as the forward pass
+
+    Returns:
+        dQ (B, N_q, d), dK (B, N_k, d), dV (B, N_k, d)
+    """
+    d = Q.shape[-1]
+
+    # TODO: D = rowsum(O ∘ dO), shape (B, N_q). Equal to rowsum(P ∘ dP).
+    D = (O * dO).sum(dim=-1)  # (B, N_q)
+
+    # TODO: Equation 13: S = Q K^T / sqrt(d).
+    S = einops.einsum(Q, K, "B N_q d, B N_k d -> B N_q N_k") / math.sqrt(d)  # (B N_q N_k)
+
+    # TODO: if is_causal, mask S exactly like the forward pass (add -1e6 where key > query).
+
+    # TODO: Equation 14: P = exp(S - L), with L broadcast over the key axis.
+    P = torch.exp(S - L[..., None])  # (B N_q N_k)
+
+    # TODO: Equation 15: dV = P^T dO.
+    dV = einops.einsum(P, dO, "B N_q N_k, B N_q d -> B N_k d")
+
+    # TODO: Equation 16: dP = dO V^T.
+    dP = einops.einsum(dO, V, "B N_q d, B N_k d -> B N_q N_k")
+
+    # TODO: Equation 17: dS = P ∘ (dP - D), with D broadcast over the key axis.
+    dS = P * (dP - D[..., None])
+
+    # TODO: Equation 18: dQ = dS K / sqrt(d).
+    dQ = einops.einsum(dS, K, "B N_q N_k, B N_k d -> B N_q d") / math.sqrt(d)
+
+    # TODO: Equation 19: dK = dS^T Q / sqrt(d).
+    dK = einops.einsum(dS, Q, "B N_q N_k, B N_q d -> B N_k d") / math.sqrt(d)
+
+    return dQ, dK, dV
+
+
+# Compiled lazily on the first call, so importing this module stays cheap.
+flash_backward = torch.compile(_flash_backward)
 
 
 class FlashAttentionPytorch(torch.autograd.Function):
@@ -26,13 +85,19 @@ class FlashAttentionPytorch(torch.autograd.Function):
             is_causal: ignored in part (a).
 
         Returns:
-            O: (*B, N_q, d). Saves L (*B, N_q), Q, K, V, O for backward.
+            O: (*B, N_q, d). Saves L, Q, K, V, O for backward, flattened to one batch dim.
         """
-        *B, N_q, d = Q.shape
+        *batch_shape, N_q, d = Q.shape
         N_k = K.shape[-2]
 
-        O = torch.zeros(*B, N_q, d, device=Q.device)  # noqa: E741
-        L = torch.zeros(*B, N_q, device=Q.device)
+        # Flatten *B into one batch dim; restore it on the returned O, and in backward.
+        Q = einops.rearrange(Q, "... N_q d -> (...) N_q d")  # (B, N_q, d)
+        K = einops.rearrange(K, "... N_k d -> (...) N_k d")  # (B, N_k, d)
+        V = einops.rearrange(V, "... N_k d -> (...) N_k d")  # (B, N_k, d)
+        B = Q.shape[0]
+
+        O = torch.zeros(B, N_q, d, device=Q.device)  # noqa: E741
+        L = torch.zeros(B, N_q, device=Q.device)
 
         B_q = B_k = 16
         T_q = N_q // B_q
@@ -44,9 +109,9 @@ class FlashAttentionPytorch(torch.autograd.Function):
             Q_i = Q[..., i * B_q : (i + 1) * B_q, :]
 
             # Algorithm 1 line 6: initialize O_i = 0, l_i = 0, m_i = -inf (keep them in float32).
-            O_i = torch.zeros(*B, B_q, d, dtype=torch.float32, device=Q.device)
-            l_i = torch.zeros(*B, B_q, dtype=torch.float32, device=Q.device)
-            m_i = torch.full((*B, B_q), float("-inf"), dtype=torch.float32, device=Q.device)
+            O_i = torch.zeros(B, B_q, d, dtype=torch.float32, device=Q.device)
+            l_i = torch.zeros(B, B_q, dtype=torch.float32, device=Q.device)
+            m_i = torch.full((B, B_q), float("-inf"), dtype=torch.float32, device=Q.device)
 
             # Algorithm 1 line 7: loop over key tiles j = 1..T_k.
             for j in range(0, T_k):
@@ -79,12 +144,23 @@ class FlashAttentionPytorch(torch.autograd.Function):
             O[..., i * B_q : (i + 1) * B_q, :] = O_i
             L[..., i * B_q : (i + 1) * B_q] = L_i
 
-        # L is the only saved tensor of shape (*B, N_q); the tests find it by shape.
+        # L is the only saved tensor of shape (B, N_q); the tests find it by shape.
         ctx.save_for_backward(L, Q, K, V, O)
 
         ctx.is_causal = is_causal
-        return O
+        ctx.batch_shape = batch_shape
+        return O.reshape(*batch_shape, N_q, d)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
-        raise NotImplementedError
+        # Saved tensors are flattened to one batch dim: Q, O (B, N_q, d), K, V (B, N_k, d), L (B, N_q).
+        L, Q, K, V, O = ctx.saved_tensors  # noqa: E741
+        dO = einops.rearrange(grad_out, "... N_q d -> (...) N_q d")
+
+        dQ, dK, dV = flash_backward(Q, K, V, O, dO, L, ctx.is_causal)
+
+        # One gradient per forward input, in the original (*B, N, d) shapes; None for is_causal.
+        dQ = dQ.reshape(*ctx.batch_shape, *dQ.shape[-2:])
+        dK = dK.reshape(*ctx.batch_shape, *dK.shape[-2:])
+        dV = dV.reshape(*ctx.batch_shape, *dV.shape[-2:])
+        return dQ, dK, dV, None

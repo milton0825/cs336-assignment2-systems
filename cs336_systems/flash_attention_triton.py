@@ -15,6 +15,8 @@ import torch
 import triton
 import triton.language as tl
 
+from cs336_systems.flash_attention import flash_backward
+
 # Tile sizes B_q and B_k (at least 16; tune later).
 Q_TILE_SIZE = 16
 K_TILE_SIZE = 16
@@ -238,4 +240,15 @@ class FlashAttentionTriton(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
-        raise NotImplementedError
+        # flash_backward: shared, torch.compile'd PyTorch backward (not Triton).
+        # Saved tensors are flattened to one batch dim: Q, O (B, N_q, d), K, V (B, N_k, d), L (B, N_q).
+        L, Q, K, V, O = ctx.saved_tensors  # noqa: E741
+        dO = einops.rearrange(grad_out, "... N_q d -> (...) N_q d")
+
+        dQ, dK, dV = flash_backward(Q, K, V, O, dO, L, ctx.is_causal)
+
+        # One gradient per forward input, in the original (*B, N, d) shapes; None for is_causal.
+        dQ = dQ.reshape(*ctx.batch_shape, *dQ.shape[-2:])
+        dK = dK.reshape(*ctx.batch_shape, *dK.shape[-2:])
+        dV = dV.reshape(*ctx.batch_shape, *dV.shape[-2:])
+        return dQ, dK, dV, None
