@@ -40,7 +40,9 @@ def _flash_backward(
     d = Q.shape[-1]
 
     # D = rowsum(O ∘ dO), shape (B, N_q). Equal to rowsum(P ∘ dP).
-    D = (O * dO).sum(dim=-1)  # (B, N_q)
+    # Low-precision inputs (bf16): reductions and P, dS stay float32; matmul operands are cast
+    # back to the input dtype, as in the Triton forward. No-ops for float32 inputs.
+    D = (O.float() * dO.float()).sum(dim=-1)  # (B, N_q)
 
     # Equation 13: S = Q K^T / sqrt(d).
     S = einops.einsum(Q, K, "B N_q d, B N_k d -> B N_q N_k") / math.sqrt(d)  # (B N_q N_k)
@@ -53,16 +55,16 @@ def _flash_backward(
         S = torch.where(mask, S, S - 1e6)
 
     # Equation 14: P = exp(S - L), with L broadcast over the key axis.
-    P = torch.exp(S - L[..., None])  # (B N_q N_k)
+    P = torch.exp(S.float() - L[..., None])  # (B N_q N_k), float32
 
     # Equation 15: dV = P^T dO.
-    dV = einops.einsum(P, dO, "B N_q N_k, B N_q d -> B N_k d")
+    dV = einops.einsum(P.to(dO.dtype), dO, "B N_q N_k, B N_q d -> B N_k d")
 
     # Equation 16: dP = dO V^T.
     dP = einops.einsum(dO, V, "B N_q d, B N_k d -> B N_q N_k")
 
     # Equation 17: dS = P ∘ (dP - D), with D broadcast over the key axis.
-    dS = P * (dP - D[..., None])
+    dS = (P * (dP.float() - D[..., None])).to(Q.dtype)
 
     # Equation 18: dQ = dS K / sqrt(d).
     dQ = einops.einsum(dS, K, "B N_q N_k, B N_k d -> B N_q d") / math.sqrt(d)
@@ -101,7 +103,7 @@ class FlashAttentionPytorch(torch.autograd.Function):
         V = einops.rearrange(V, "... N_k d -> (...) N_k d")  # (B, N_k, d)
         B = Q.shape[0]
 
-        O = torch.zeros(B, N_q, d, device=Q.device)  # noqa: E741
+        O = torch.zeros(B, N_q, d, dtype=Q.dtype, device=Q.device)  # noqa: E741  (L stays float32)
         L = torch.zeros(B, N_q, device=Q.device)
 
         B_q = B_k = 16
@@ -144,7 +146,7 @@ class FlashAttentionPytorch(torch.autograd.Function):
                 # Algorithm 1 line 12: rescale and update the running denominator l_i.
                 l_i = torch.exp(m_i_old - m_i) * l_i + P_ij.sum(dim=-1)
                 # Algorithm 1 line 13: rescale and update the output accumulator O_i.
-                O_i = torch.exp(m_i_old - m_i)[..., None] * O_i + einops.einsum(P_ij, V_j, "... B_q B_k, ... B_k d -> ... B_q d")
+                O_i = torch.exp(m_i_old - m_i)[..., None] * O_i + einops.einsum(P_ij.to(V_j.dtype), V_j, "... B_q B_k, ... B_k d -> ... B_q d")
 
             # Algorithm 1 line 15: normalize O_i by l_i.
             O_i = O_i / l_i[..., None]

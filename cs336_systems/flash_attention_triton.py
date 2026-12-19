@@ -223,7 +223,7 @@ class FlashAttentionTriton(torch.autograd.Function):
         V = einops.rearrange(V, "... N_k d -> (...) N_k d")  # (B N_k d)
         B = Q.shape[0]
 
-        O = torch.zeros(B, N_q, d, device=device)  # noqa: E741
+        O = torch.zeros(B, N_q, d, dtype=Q.dtype, device=device)  # noqa: E741  (L stays float32)
         L = torch.zeros(B, N_q, device=device)
 
         # One program per (query tile, batch index). Autotune picks B_q and B_k, so the grid
