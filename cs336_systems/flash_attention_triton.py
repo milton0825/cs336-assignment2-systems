@@ -17,11 +17,41 @@ import triton.language as tl
 
 from cs336_systems.flash_attention_pytorch import flash_backward
 
-# Tile sizes B_q and B_k (at least 16; tune later).
-Q_TILE_SIZE = 16
-K_TILE_SIZE = 16
+# Candidate (B_q, B_k, num_warps, num_stages) for autotuning. Tile sizes are powers of 2 and
+# at least 16 (tl.dot's minimum). Keep the list short: every config is compiled and timed
+# the first time a new key (shape, dtype, causal flag) is seen.
+_AUTOTUNE_CONFIGS = [
+    triton.Config({"B_q": B_q, "B_k": B_k}, num_warps=num_warps, num_stages=num_stages)
+    for B_q, B_k, num_warps, num_stages in [
+        (16, 16, 4, 2),  # first: the fallback that always fits
+        (32, 32, 4, 2),
+        (64, 32, 4, 2),
+        (64, 32, 4, 3),
+        (64, 64, 4, 2),
+        (64, 64, 8, 3),
+        (128, 32, 4, 2),
+        (128, 64, 8, 2),
+        (128, 64, 8, 3),
+        (128, 128, 8, 2),
+    ]
+]
 
 
+def _prune_configs(configs, named_args, **kwargs):
+    """Drop configs whose tiles are larger than the sequence, so no tile overhangs N_q or N_k."""
+    N_q, N_k = named_args["N_q"], named_args["N_k"]
+    kept = [c for c in configs if c.kwargs["B_q"] <= N_q and c.kwargs["B_k"] <= N_k]
+    return kept or configs[:1]
+
+
+# Re-tune per (N_q, N_k, d, is_causal); Triton also keys on the tensor dtypes.
+# Configs that need more shared memory than the GPU has fail to compile and are skipped.
+# Tuning reruns the kernel many times, which is safe because it overwrites O and L.
+@triton.autotune(
+    configs=_AUTOTUNE_CONFIGS,
+    key=["N_q", "N_k", "d", "is_causal"],
+    prune_configs_by={"early_config_prune": _prune_configs},
+)
 @triton.jit
 def flash_fwd_kernel(
     Q_ptr,
@@ -196,10 +226,10 @@ class FlashAttentionTriton(torch.autograd.Function):
         O = torch.zeros(B, N_q, d, device=device)  # noqa: E741
         L = torch.zeros(B, N_q, device=device)
 
-        # One program per (query tile, batch index).
-        B_q = B_k = 16
-
-        launch_grid = (triton.cdiv(N_q, B_q), B)
+        # One program per (query tile, batch index). Autotune picks B_q and B_k, so the grid
+        # is a function of the chosen config instead of a fixed tuple.
+        def launch_grid(META):
+            return (triton.cdiv(N_q, META["B_q"]), B)
 
         flash_fwd_kernel[launch_grid](
             Q,
@@ -224,10 +254,9 @@ class FlashAttentionTriton(torch.autograd.Function):
             N_q,
             N_k,
             1 / math.sqrt(d),
-            d,
-            B_q,
-            B_k,
-            is_causal,
+            d=d,
+            is_causal=is_causal,
+            # B_q and B_k come from the autotuned config; passing them here would be an error.
         )
 
         ctx.save_for_backward(L, Q, K, V, O)
