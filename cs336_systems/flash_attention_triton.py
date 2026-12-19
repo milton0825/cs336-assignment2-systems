@@ -46,7 +46,7 @@ def flash_fwd_kernel(
     N_q,
     N_k,
     scale,
-    D: tl.constexpr,
+    d: tl.constexpr,
     B_q: tl.constexpr,
     B_k: tl.constexpr,
     is_causal: tl.constexpr,
@@ -59,29 +59,29 @@ def flash_fwd_kernel(
     # multiplied with the batch stride for each tensor.
     Q_block_ptr = tl.make_block_ptr(
         Q_ptr + batch_index * stride_qb,
-        shape=(N_q, D),
+        shape=(N_q, d),
         strides=(stride_qq, stride_qd),
         offsets=(query_tile_index * B_q, 0),
-        block_shape=(B_q, D),
+        block_shape=(B_q, d),
         order=(1, 0),
     )
 
     # K and V block pointers start at key tile 0 and advance inside the loop.
     K_block_ptr = tl.make_block_ptr(
         K_ptr + batch_index * stride_kb,
-        shape=(N_k, D),
+        shape=(N_k, d),
         strides=(stride_kk, stride_kd),
         offsets=(0, 0),
-        block_shape=(B_k, D),
+        block_shape=(B_k, d),
         order=(1, 0),
     )
 
     V_block_ptr = tl.make_block_ptr(
         V_ptr + batch_index * stride_vb,
-        shape=(N_k, D),
+        shape=(N_k, d),
         strides=(stride_vk, stride_vd),
         offsets=(0, 0),
-        block_shape=(B_k, D),
+        block_shape=(B_k, d),
         order=(1, 0),
     )
 
@@ -89,10 +89,10 @@ def flash_fwd_kernel(
 
     O_block_ptr = tl.make_block_ptr(
         O_ptr + batch_index * stride_ob,
-        shape=(N_q, D),
+        shape=(N_q, d),
         strides=(stride_oq, stride_od),
         offsets=(query_tile_index * B_q, 0),
-        block_shape=(B_q, D),
+        block_shape=(B_q, d),
         order=(1, 0),
     )
 
@@ -110,7 +110,7 @@ def flash_fwd_kernel(
     Q_i = tl.load(Q_block_ptr, boundary_check=(0, 1), padding_option="zero")
 
     # Algorithm 1 line 6: on-chip float32 buffers O_i, l_i, m_i (m_i starts at -inf).
-    O_i = tl.zeros((B_q, D), dtype=tl.float32)
+    O_i = tl.zeros((B_q, d), dtype=tl.float32)
     l_i = tl.zeros((B_q,), dtype=tl.float32)
     m_i = tl.full((B_q,), float("-inf"), dtype=tl.float32)
 
