@@ -5,7 +5,7 @@
 (c) is_causal: optional flag (default False) that masks keys after each query with -1e6.
 
 Kept in its own module because Triton is only installed on the GPU host; importing
-cs336_systems.flash_attention must keep working on CPU-only machines.
+cs336_systems.flash_attention_pytorch must keep working on CPU-only machines.
 """
 
 import math
@@ -15,7 +15,7 @@ import torch
 import triton
 import triton.language as tl
 
-from cs336_systems.flash_attention import flash_backward
+from cs336_systems.flash_attention_pytorch import flash_backward
 
 # Tile sizes B_q and B_k (at least 16; tune later).
 Q_TILE_SIZE = 16

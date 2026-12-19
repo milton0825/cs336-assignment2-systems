@@ -3,7 +3,6 @@ from __future__ import annotations
 import torch
 
 
-
 def get_flashattention_autograd_function_pytorch() -> type:
     """
     Returns a torch.autograd.Function subclass that implements FlashAttention2.
@@ -13,7 +12,7 @@ def get_flashattention_autograd_function_pytorch() -> type:
     Returns:
         A class object (not an instance of the class)
     """
-    from cs336_systems.flash_attention import FlashAttentionPytorch
+    from cs336_systems.flash_attention_pytorch import FlashAttentionPytorch
 
     return FlashAttentionPytorch
 

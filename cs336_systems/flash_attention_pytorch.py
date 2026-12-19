@@ -1,6 +1,6 @@
 """FlashAttention-2 as torch.autograd.Function subclasses.
 
-(a) FlashAttentionPytorch: tiled forward pass (Algorithm 1) in pure PyTorch, no Triton.
+(a) FlashAttentionPytorch: tiled forward pass (Algorithm 1) in pure PyTorch, no Triton, with optional causal masking.
 flash_backward: backward pass with recomputation (Equations 13-19), plain PyTorch under
     torch.compile. Shared by FlashAttentionPytorch and FlashAttentionTriton.
 """
@@ -45,7 +45,12 @@ def _flash_backward(
     # TODO: Equation 13: S = Q K^T / sqrt(d).
     S = einops.einsum(Q, K, "B N_q d, B N_k d -> B N_q N_k") / math.sqrt(d)  # (B N_q N_k)
 
-    # TODO: if is_causal, mask S exactly like the forward pass (add -1e6 where key > query).
+    # Causal mask, exactly as in the forward pass: add -1e6 where key > query.
+    if is_causal:
+        q_idx = torch.arange(S.shape[-2], device=S.device)
+        k_idx = torch.arange(S.shape[-1], device=S.device)
+        mask = q_idx[:, None] >= k_idx[None, :]  # (N_q, N_k)
+        S = torch.where(mask, S, S - 1e6)
 
     # TODO: Equation 14: P = exp(S - L), with L broadcast over the key axis.
     P = torch.exp(S - L[..., None])  # (B N_q N_k)
@@ -82,7 +87,7 @@ class FlashAttentionPytorch(torch.autograd.Function):
             Q: (*B, N_q, d), any number of leading batch dims
             K: (*B, N_k, d)
             V: (*B, N_k, d)
-            is_causal: ignored in part (a).
+            is_causal: if True, query i attends only to keys j <= i.
 
         Returns:
             O: (*B, N_q, d). Saves L, Q, K, V, O for backward, flattened to one batch dim.
@@ -121,6 +126,13 @@ class FlashAttentionPytorch(torch.autograd.Function):
 
                 # Algorithm 1 line 9: score tile S_i^(j) (B_q x B_k).
                 S_ij = einops.einsum(Q_i, K_j, "... B_q d, ... B_k d -> ... B_q B_k ") / math.sqrt(d)
+
+                # Causal mask: query may attend only to keys at or before its position; add -1e6 elsewhere.
+                if is_causal:
+                    q_idx = i * B_q + torch.arange(B_q, device=Q.device)
+                    k_idx = j * B_k + torch.arange(B_k, device=Q.device)
+                    mask = q_idx[:, None] >= k_idx[None, :]  # (B_q, B_k)
+                    S_ij = torch.where(mask, S_ij, S_ij - 1e6)
 
                 # Algorithm 1 line 10: update the running row max m_i.
                 m_i_old = m_i
