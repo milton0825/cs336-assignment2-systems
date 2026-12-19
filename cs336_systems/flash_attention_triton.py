@@ -126,7 +126,7 @@ def flash_fwd_kernel(
         m_i = tl.maximum(m_i, tl.max(S_ij, axis=1))
 
         #   TODO: line 11: P~_ij = exp(S_ij - m_i[:, None]).
-        P_ij = tl.exp(S_ij - m_i[..., None])
+        P_ij = tl.exp(S_ij - m_i[:, None])
 
         #   TODO: line 12: rescale and update l_i.
         l_i = tl.exp(m_i_old - m_i) * l_i + tl.sum(P_ij, axis=1)
@@ -140,7 +140,7 @@ def flash_fwd_kernel(
         V_block_ptr = V_block_ptr.advance((B_k, 0))
 
     # TODO: Algorithm 1 line 15: normalize O_i by l_i.
-    O_i = O_i / l_i[..., None]
+    O_i = O_i / l_i[:, None]
 
     # TODO: Algorithm 1 line 16: L_i = m_i + log(l_i).
     L_i = m_i + tl.log(l_i)
