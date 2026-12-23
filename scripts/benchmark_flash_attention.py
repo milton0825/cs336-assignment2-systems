@@ -1,4 +1,4 @@
-"""Benchmark FlashAttention-2 (Triton forward, compiled PyTorch backward) against regular attention.
+"""Benchmark FlashAttention-2 (Triton forward and backward) against regular attention.
 
 Problem (flash_benchmarking), part (a). Runs one configuration per process: one --impl,
 --seq-len, --d-model and --dtype, with batch size 1 and causal masking (the handout's
@@ -9,10 +9,10 @@ with triton.testing.do_bench (milliseconds):
     backward         out.backward(do) on one saved forward output (graph retained)
     forward_backward impl(q, k, v).backward(do)
 
---impl flash_triton is FlashAttentionTriton (autotuned Triton forward, torch.compile'd
+--impl flash_triton is FlashAttentionTriton (autotuned Triton forward and
 backward). --impl pytorch is cs336_basics scaled_dot_product_attention with a causal mask,
-not using FlashAttention. One untimed forward and backward runs first, so autotuning and
-torch.compile are not timed. An out-of-memory error in a phase is recorded as that phase's
+not using FlashAttention. One untimed forward and backward runs first, so autotuning
+is not timed. An out-of-memory error in a phase is recorded as that phase's
 status "oom"; the run's status is then "oom" and the script exits with code 1.
 
 On a CPU (smoke tests only) do_bench is replaced by a simple timeit loop; --impl
@@ -98,7 +98,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
     attention = make_attention(args.impl, args.seq_len, args.causal, device)
     grads = [q, k, v]
 
-    # Untimed warm-up: autotuning (Triton forward) and torch.compile (flash backward) happen here.
+    # Untimed warm-up: autotuning (Triton forward and backward kernels) happens here.
     attention(q, k, v).backward(do)
     synchronize(device)
 

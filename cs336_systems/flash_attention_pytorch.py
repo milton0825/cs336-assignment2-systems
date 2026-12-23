@@ -2,7 +2,7 @@
 
 (a) FlashAttentionPytorch: tiled forward pass (Algorithm 1) in pure PyTorch, no Triton, with optional causal masking.
 flash_backward: backward pass with recomputation (Equations 13-19), plain PyTorch under
-    torch.compile. Shared by FlashAttentionPytorch and FlashAttentionTriton.
+    torch.compile. FlashAttentionTriton has its own tiled Triton version (Algorithm 2).
 """
 
 import math
