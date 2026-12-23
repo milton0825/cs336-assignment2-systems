@@ -1,0 +1,22 @@
+{
+  "run_name": "all_reduce_l40s-nccl-gpus=4-size=10MB",
+  "world_size": 4,
+  "size_mb": 10,
+  "warmup_steps": 5,
+  "measure_steps": 20,
+  "device": "cuda",
+  "runs_dir": "runs",
+  "group": "all_reduce_l40s",
+  "backend": "nccl",
+  "instance_type": null,
+  "host_cpus": 48,
+  "host_memory_bytes": 400220721152,
+  "gpu_count": 4,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47719186432,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "git_commit": "ec470e110f969236b73859067904b829449bb82f",
+  "git_dirty": false,
+  "start_time": "2026-12-23T23:11:46"
+}
