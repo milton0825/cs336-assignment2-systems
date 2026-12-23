@@ -487,7 +487,7 @@ memory in both versions.
 
 * `BasicsTransformerLM` without and with `torch.compile(model)`, FP32, context length 512, batch size 4, NVIDIA L40S. Mean time per step over 10 measured steps after 5 warm-up steps (compilation happens during warm-up). `train` = forward + backward + AdamW step (the optimizer is not compiled). Speedup = vanilla / compiled. From `runs/benchmark_b_l40s-<size>-<mode>-ctx=512-warmup=5/summary.json` and `runs/torch_compile_b_l40s-<size>-<mode>-ctx=512-warmup=5-compiled/summary.json`.
 
-Problem (flash_benchmarking): FlashAttention-2 Benchmarking (5 points)
+## Problem (flash_benchmarking): FlashAttention-2 Benchmarking (5 points)
 
 (a)
 
@@ -582,3 +582,23 @@ FP32:
 | 128 | 65536 | OOM | OOM | – | OOM | OOM | – | OOM | OOM | – |
 
 * Triton = `FlashAttentionTriton` (autotuned Triton FlashAttention-2 forward, `torch.compile`'d PyTorch backward with recomputation); PyTorch = `cs336_basics` `scaled_dot_product_attention` with a causal mask (no FlashAttention). Batch size 1, causal masking, no head dimension, NVIDIA L40S. Latencies are `triton.testing.do_bench` means (25 ms warm-up, 100 ms measurement) after one untimed forward and backward, so autotuning and compilation are not timed. backward = `out.backward(dO)` on a saved forward output; fwd+bwd = forward + backward together. Speedup = PyTorch / Triton. OOM = out of memory during the untimed warm-up forward + backward (no phase was timed). From `runs/flash_benchmarking_l40s-<impl>-d=<d>-seq=<seq_len>-<dtype>-causal-bs=1/summary.json`.
+
+## Problem (distributed_communication_single_node): Distributed Communication (Single Node) (5 points)
+
+Runtime grows roughly linearly with the data size per GPU. With fixed data size per GPU,
+runtime with 4 GPUs is only slightly higher than with 2 GPUs because 
+the GPUs communicate in parallel and each GPU works on smaller chunks
+the number of GPUs grow.
+
+| Data size | 2 GPUs (ms) | 4 GPUs (ms) | 4 GPUs / 2 GPUs | 2 GPUs (GB/s) | 4 GPUs (GB/s) |
+|---|---|---|---|---|---|
+| 1 MB | 0.33 ± 0.02 | 0.38 ± 0.01 | 1.14× | 3.02 | 2.64 |
+| 10 MB | 2.52 ± 0.10 | 2.92 ± 0.06 | 1.16× | 3.97 | 3.42 |
+| 100 MB | 24.66 ± 1.31 | 28.40 ± 0.28 | 1.15× | 4.06 | 3.52 |
+| 1 GB | 274.07 ± 18.53 | 272.02 ± 1.56 | 0.99× | 3.65 | 3.68 |
+
+* All-reduce (sum) of a float32 tensor with NCCL on one node with 4 NVIDIA L40S GPUs, one process per GPU. Data size is the size of the tensor on each GPU (1 MB = 10^6 bytes). Mean ± standard deviation over 20 measured steps after 5 warm-up steps, where each step takes the time of its slowest rank. GB/s = data size / mean time. 6 GPUs were not measured because the machine has only 4. From `runs/all_reduce_l40s-nccl-gpus=<N>-size=<MB>MB/summary.json`.
+
+![All-reduce runtime by data size for 2 and 4 GPUs](figures/all_reduce_l40s.png)
+
+* Same mean times as the table. Both axes are logarithmic.
