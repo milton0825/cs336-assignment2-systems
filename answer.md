@@ -627,3 +627,24 @@ so it gives no consistent speedup.
 | 4 | Flat | 1783.6 ± 12.4 | 1073.5 ± 12.3 | 710.1 | 60.2% | 3.61 |
 
 * Same setup and measurements as `naive_ddp_benchmarking`: `large` model, batch size 4 per GPU, context length 512, FP32, NCCL, NVIDIA L40S. Per-parameter = one all-reduce per parameter (the `naive_ddp_benchmarking` results). Flat = all gradients joined into one 3.88 GB tensor and all-reduced once; communication time includes the flatten and the copy back. GB/s = gradient size / mean communication time. One run per row. From `runs/naive_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4/summary.json` and `runs/flat_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4-flat/summary.json`.
+
+## Problem (ddp_overlap_individual_parameters_benchmarking): DDP Overlapping Individual Parameters Benchmarking (1 point)
+
+(a)
+
+Training step with overlapping individual gradients took 12.9% less time than the naive DDP with 2 GPUs.
+The speedup comes from communicating gradients while the backward pass is still running.
+
+| GPUs | Gradient all-reduce | Training step (ms) | vs. per-parameter |
+|---|---|---|---|
+| 2 | Per-parameter | 1649.0 ± 1.9 | – |
+| 2 | Flat | 1806.0 ± 51.4 | +9.5% |
+| 2 | Overlap | 1435.7 ± 6.2 | −12.9% |
+| 4 | Per-parameter | 1833.9 ± 1.8 | – |
+| 4 | Flat | 1783.6 ± 12.4 | −2.7% |
+| 4 | Overlap | 1608.6 ± 4.2 | −12.3% |
+
+* Same setup as `naive_ddp_benchmarking`: `large` model, batch size 4 per GPU, context length 512, FP32, NCCL, NVIDIA L40S. Per-parameter and Flat are the results from the two problems above, where communication starts after the backward pass. Overlap = one asynchronous all-reduce per parameter, started during the backward pass as soon as its gradient is ready. Only step times are compared, because with overlap communication starts during the backward pass, so the two can't be timed separately this way. Mean ± standard deviation over 10 measured steps, one run per row. From `runs/<version>_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4[-flat|-overlap]/summary.json`.
+
+
+(b)
