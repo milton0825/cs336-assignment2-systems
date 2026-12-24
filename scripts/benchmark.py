@@ -165,7 +165,13 @@ def parse_args() -> BenchmarkConfig:
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--mixed-precision", choices=AUTOCAST_DTYPES, default=None, help="run forward pass and loss under torch.autocast with this dtype (default: full FP32)")
     ckpt = run.add_mutually_exclusive_group()
-    ckpt.add_argument("--checkpoint-blocks", type=int, default=None, metavar="K", help="activation checkpointing: wrap every K consecutive TransformerBlocks in one torch.utils.checkpoint call (default: none)")
+    ckpt.add_argument(
+        "--checkpoint-blocks",
+        type=int,
+        default=None,
+        metavar="K",
+        help="activation checkpointing: wrap every K consecutive TransformerBlocks in one torch.utils.checkpoint call (default: none)",
+    )
     run.add_argument("--compile", action="store_true", help="torch.compile the whole model; compilation happens during the warm-up steps")
     ckpt.add_argument("--checkpoint-sublayers", action="store_true", help="activation checkpointing: checkpoint each block's attention and FFN sublayers separately")
 
@@ -184,8 +190,14 @@ def parse_args() -> BenchmarkConfig:
     prof = p.add_argument_group("profiling")
     prof.add_argument("--nsys", action="store_true", help="profile the measured steps with Nsight Systems; writes profile.nsys-rep and stats/ into the run dir (CUDA only)")
     prof.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
-    prof.add_argument("--nsys-memory", action="store_true", help="with --nsys: also record CUDA memory usage and PyTorch autograd NVTX ranges; disables PyTorch's caching allocator in the profiled process so every tensor allocation is visible (timings not meaningful)")
-    prof.add_argument("--memory-snapshot", action="store_true", help=f"record CUDA memory history during the measured steps and write runs/<run-name>/{MEMORY_SNAPSHOT} (CUDA only)")
+    prof.add_argument(
+        "--nsys-memory",
+        action="store_true",
+        help="with --nsys: also record CUDA memory usage and PyTorch autograd NVTX ranges; disables PyTorch's caching allocator in the profiled process so every tensor allocation is visible (timings not meaningful)",
+    )
+    prof.add_argument(
+        "--memory-snapshot", action="store_true", help=f"record CUDA memory history during the measured steps and write runs/<run-name>/{MEMORY_SNAPSHOT} (CUDA only)"
+    )
 
     args = p.parse_args()
 
@@ -377,7 +389,9 @@ def summarize(cfg: BenchmarkConfig, timings: list[float]) -> dict[str, float | i
     """Print and return the mean and sample standard deviation of per-step timings (given in seconds)."""
     mean = statistics.mean(timings)
     std = statistics.stdev(timings) if len(timings) > 1 else 0.0
-    print(f"size={cfg.size} mode={cfg.mode} ctx={cfg.context_length} device={cfg.device} warmup={cfg.warmup_steps} mixed_precision={cfg.mixed_precision}: mean {mean:.4f} s, std {std:.4f} s (n={len(timings)})")
+    print(
+        f"size={cfg.size} mode={cfg.mode} ctx={cfg.context_length} device={cfg.device} warmup={cfg.warmup_steps} mixed_precision={cfg.mixed_precision}: mean {mean:.4f} s, std {std:.4f} s (n={len(timings)})"
+    )
     return {"mean_s": mean, "std_s": std, "n": len(timings)}
 
 
@@ -464,8 +478,6 @@ def annotated_scaled_dot_product_attention(
         return einsum(attention_weights, V, "... query key, ... key d_v ->  ... query d_v")
 
 
-
-
 def nsys_env() -> dict[str, str]:
     """The environment for the nsys-profiled process: an allowlist of os.environ, so secrets don't end up in the report."""
     env = {k: v for k, v in os.environ.items() if k in NSYS_ENV_KEEP or k.startswith(NSYS_ENV_KEEP_PREFIXES)}
@@ -535,7 +547,7 @@ def main() -> None:
         nsys_profile(cfg)
 
     # The NVTX-annotated attention is skipped under --compile so it doesn't break the compiled graph.
-    if cfg.device == 'cuda' and not cfg.compile:
+    if cfg.device == "cuda" and not cfg.compile:
         cs336_basics.model.scaled_dot_product_attention = annotated_scaled_dot_product_attention
 
     hardware = device_info(cfg.device)
