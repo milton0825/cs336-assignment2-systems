@@ -1,16 +1,19 @@
 """Benchmark a training step of the Transformer LM under naive DDP, on a single node.
 
-Problem (naive_ddp_benchmarking). Measures the total time per training step and the part of
+Problems (naive_ddp_benchmarking) and, with --flat-gradient, (minimal_ddp_flat_benchmarking).
+By default each parameter's gradient gets its own all-reduce; --flat-gradient joins all gradients
+into one tensor and all-reduces that once. Measures the total time per training step and the part of
 it spent communicating gradients. Each rank is its own process with its own GPU and its own
 batch: --batch-size is per GPU. The backend is NCCL on CUDA and Gloo on CPU (debugging only).
 
 Rank 0 writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}. The default run
-name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>.
+name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat].
 If any rank runs out of GPU memory, summary.json has status "oom" and the exit code is 1.
 
 Examples:
     uv run --frozen python -m scripts.benchmark_ddp --size tiny --device cpu --context-length 32 --runs-dir /tmp/runs
     uv run --frozen python -m scripts.benchmark_ddp --size large
+    uv run --frozen python -m scripts.benchmark_ddp --size large --flat-gradient
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ class Config:
     measure_steps: int
     device: str  # key of BACKENDS
     seed: int
+    flat_gradient: bool  # one all-reduce for all gradients instead of one per parameter
     runs_dir: str
     group: str
     run_name: str
@@ -131,7 +135,7 @@ def worker(rank: int, config: Config) -> None:
 
     torch.manual_seed(config.seed + rank)  # a different batch on each rank
     model = build_model(model_config)
-    model = NaiveDDP(model)
+    model = NaiveDDP(model, flat_gradient=config.flat_gradient)
 
     optimizer = build_optimizer(model_config, model)
     x, y = random_batch(model_config)
@@ -184,15 +188,17 @@ def parse_args() -> Config:
     parser.add_argument("--measure-steps", type=int, default=10)
     parser.add_argument("--device", choices=list(BACKENDS), default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--flat-gradient", action="store_true", help="all-reduce all gradients as one flat tensor (default: one all-reduce per parameter)")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--group", default="naive_ddp")
-    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>")
+    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat]")
     args = parser.parse_args()
 
     # Checked here so that a bad config fails before any process is spawned.
     if args.device == "cuda" and torch.cuda.device_count() < args.world_size:
         parser.error(f"--world-size {args.world_size} needs {args.world_size} GPUs, found {torch.cuda.device_count()}")
-    args.run_name = args.run_name or f"{args.group}-{args.size}-{BACKENDS[args.device]}-gpus={args.world_size}-ctx={args.context_length}-batch={args.batch_size}"
+    suffix = "-flat" if args.flat_gradient else ""
+    args.run_name = args.run_name or f"{args.group}-{args.size}-{BACKENDS[args.device]}-gpus={args.world_size}-ctx={args.context_length}-batch={args.batch_size}{suffix}"
     config = Config(**vars(args))
     if config.run_dir.exists():
         parser.error(f"{config.run_dir} already exists; pick another --run-name")
