@@ -588,7 +588,7 @@ FP32:
 Runtime grows roughly linearly with the data size per GPU. With fixed data size per GPU,
 runtime with 4 GPUs is only slightly higher than with 2 GPUs because 
 the GPUs communicate in parallel and each GPU works on smaller chunks
-the number of GPUs grow.
+as the number of GPUs grows.
 
 | Data size | 2 GPUs (ms) | 4 GPUs (ms) | 4 GPUs / 2 GPUs | 2 GPUs (GB/s) | 4 GPUs (GB/s) |
 |---|---|---|---|---|---|
