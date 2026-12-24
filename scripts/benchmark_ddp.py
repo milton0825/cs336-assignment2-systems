@@ -12,22 +12,32 @@ and its own batch: --batch-size is per GPU. The backend is NCCL on CUDA and Gloo
 (debugging only).
 
 Rank 0 writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}. The default run
-name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap].
+name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap][-nsys].
 If any rank runs out of GPU memory, summary.json has status "oom" and the exit code is 1.
+
+With --nsys (CUDA only), the script re-runs itself under Nsight Systems, capturing only the
+measured steps of all ranks, and also writes profile.nsys-rep and stats/ into the run directory,
+whose name then ends in -nsys. Each phase of a step has an NVTX range. Profiling adds overhead,
+so don't report timings from these runs.
 
 Examples:
     uv run --frozen python -m scripts.benchmark_ddp --size tiny --device cpu --context-length 32 --runs-dir /tmp/runs
     uv run --frozen python -m scripts.benchmark_ddp --size large
     uv run --frozen python -m scripts.benchmark_ddp --size large --ddp overlap
+    uv run --frozen python -m scripts.benchmark_ddp --size large --ddp overlap --measure-steps 3 --nsys --nsys-bin /path/to/nsys
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
+import os
 import pathlib
 import statistics
+import subprocess
+import sys
 import timeit
 
 import torch
@@ -38,7 +48,21 @@ from torch import Tensor
 from cs336_basics.nn_utils import cross_entropy
 from cs336_systems.ddp import NaiveDDP, OverlapDDP
 from cs336_systems.tracking import RunLogger
-from scripts.benchmark import MODEL_SIZES, BenchmarkConfig, build_model, build_optimizer, device_info, peak_memory_bytes, random_batch, synchronize
+from scripts.benchmark import (
+    MEASURE_RANGE,
+    MODEL_SIZES,
+    NSYS_CHILD_ENV,
+    NSYS_STATS_REPORTS,
+    BenchmarkConfig,
+    build_model,
+    build_optimizer,
+    device_info,
+    nsys_env,
+    nvtx_range,
+    peak_memory_bytes,
+    random_batch,
+    synchronize,
+)
 from scripts.benchmark_all_reduce import BACKENDS, cleanup, setup
 
 # Table 1 of the handout, plus a small model for debugging on CPU.
@@ -61,6 +85,8 @@ class Config:
     device: str  # key of BACKENDS
     seed: int
     ddp: str  # key of DDP_VERSIONS
+    nsys: bool  # profile the measured steps with Nsight Systems
+    nsys_bin: str
     runs_dir: str
     group: str
     run_name: str
@@ -94,24 +120,24 @@ def timed_step(model: NaiveDDP | OverlapDDP, optimizer: torch.optim.Optimizer, x
     synchronize(device)
 
     training_start_time = timeit.default_timer()
-    out = model(x)
+    with nvtx_range("forward", device):
+        out = model(x)
+        loss = cross_entropy(out, y)
 
-    loss = cross_entropy(out, y)
-
-    loss.backward()
-
-    synchronize(device)
+    with nvtx_range("backward", device):
+        loss.backward()
+        synchronize(device)
 
     grad_sync_start_time = timeit.default_timer()
-    model.finish_gradient_synchronization()
-
-    synchronize(device)
+    with nvtx_range("gradient sync", device):
+        model.finish_gradient_synchronization()
+        synchronize(device)
 
     grad_sync_time = timeit.default_timer() - grad_sync_start_time
 
-    optimizer.step()
-
-    synchronize(device)
+    with nvtx_range("optimizer step", device):
+        optimizer.step()
+        synchronize(device)
 
     training_time = timeit.default_timer() - training_start_time
 
@@ -153,8 +179,11 @@ def worker(rank: int, config: Config) -> None:
         timed_step(model, optimizer, x, y, device)
 
     times: list[StepTime] = []
-    for _ in range(config.measure_steps):
-        times.append(timed_step(model, optimizer, x, y, device))
+    # nsys captures all ranks from the start to the end of this range, so only rank 0 opens it. The
+    # other ranks can't start a step before that, because each step begins with a barrier.
+    with nvtx_range(MEASURE_RANGE, device) if rank == 0 else contextlib.nullcontext():
+        for _ in range(config.measure_steps):
+            times.append(timed_step(model, optimizer, x, y, device))
 
     times_per_rank: list = [None] * config.world_size
     dist.all_gather_object(times_per_rank, times)
@@ -187,6 +216,41 @@ def write_oom(config: Config) -> None:
     print(f"OOM: {config.run_name}")
 
 
+def nsys_profile(config: Config) -> None:
+    """Re-run this script under nsys, then export CSV stats; everything lands in the run directory.
+
+    Same approach as nsys_profile in scripts/benchmark.py. The child process sees NSYS_CHILD_ENV,
+    runs the benchmark directly and writes the usual files. Exits with the child's return code.
+    """
+    config.run_dir.mkdir(parents=True)
+    profile = config.run_dir / "profile.nsys-rep"
+    cmd = [
+        config.nsys_bin, "profile",
+        "-o", str(profile.with_suffix("")),
+        "--trace=cuda,nvtx",
+        "--capture-range=nvtx",
+        f"--nvtx-capture={MEASURE_RANGE}",
+        "--capture-range-end=stop",  # keep the benchmark running so it writes summary.json
+        "--env-var=NSYS_NVTX_PROFILER_REGISTER_ONLY=0",  # PyTorch's NVTX strings aren't registered
+        "--discard-environment=true",  # keep credentials in the environment out of the report
+        "--",
+        sys.executable, "-m", "scripts.benchmark_ddp", *sys.argv[1:], "--run-name", config.run_name,
+    ]  # fmt: skip
+    print(" ".join(cmd), flush=True)
+    child = subprocess.run(cmd, env=nsys_env())
+
+    if profile.exists():
+        stats_dir = config.run_dir / "stats"
+        stats_dir.mkdir()
+        subprocess.run(
+            [config.nsys_bin, "stats", "--report", ",".join(NSYS_STATS_REPORTS), "--format", "csv", "--output", str(stats_dir / "profile"), str(profile)],
+            check=True,
+        )
+        profile.with_suffix(".sqlite").unlink(missing_ok=True)  # intermediate export
+        print(f"wrote {profile} and {stats_dir}")
+    raise SystemExit(child.returncode)
+
+
 def parse_args() -> Config:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--size", choices=list(SIZES), required=True, help="model size from Table 1, or tiny for debugging")
@@ -198,24 +262,30 @@ def parse_args() -> Config:
     parser.add_argument("--device", choices=list(BACKENDS), default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--ddp", choices=list(DDP_VERSIONS), default="naive", help="how the gradients are averaged (see above)")
+    parser.add_argument("--nsys", action="store_true", help="profile the measured steps with Nsight Systems (CUDA only)")
+    parser.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--group", default="naive_ddp")
-    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap]")
+    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap][-nsys]")
     args = parser.parse_args()
 
     # Checked here so that a bad config fails before any process is spawned.
     if args.device == "cuda" and torch.cuda.device_count() < args.world_size:
         parser.error(f"--world-size {args.world_size} needs {args.world_size} GPUs, found {torch.cuda.device_count()}")
-    suffix = "" if args.ddp == "naive" else f"-{args.ddp}"
+    if args.nsys and args.device != "cuda":
+        parser.error("--nsys needs --device cuda")
+    suffix = ("" if args.ddp == "naive" else f"-{args.ddp}") + ("-nsys" if args.nsys else "")
     args.run_name = args.run_name or f"{args.group}-{args.size}-{BACKENDS[args.device]}-gpus={args.world_size}-ctx={args.context_length}-batch={args.batch_size}{suffix}"
     config = Config(**vars(args))
-    if config.run_dir.exists():
+    if config.run_dir.exists() and not os.environ.get(NSYS_CHILD_ENV):  # nsys_profile already created it
         parser.error(f"{config.run_dir} already exists; pick another --run-name")
     return config
 
 
 def main() -> None:
     config = parse_args()
+    if config.nsys and not os.environ.get(NSYS_CHILD_ENV):
+        nsys_profile(config)
     try:
         mp.spawn(fn=worker, args=(config,), nprocs=config.world_size, join=True)
     except mp.ProcessRaisedException as error:
