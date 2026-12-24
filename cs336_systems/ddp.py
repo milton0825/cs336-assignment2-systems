@@ -43,3 +43,46 @@ class NaiveDDP(nn.Module):
 
         for grad in grads:
             dist.all_reduce(grad, op=dist.ReduceOp.AVG)
+
+
+class OverlapDDP(nn.Module):
+    """DDP that all-reduces each gradient during the backward pass, as soon as it is ready.
+
+    Problem (ddp_overlap_individual_parameters). Call finish_gradient_synchronization() after
+    loss.backward() and before optimizer.step().
+    """
+
+    def __init__(self, module: nn.Module):
+        super().__init__()
+        self.module = module  # the tests read `.module`
+        self._broadcast_parameters()
+        self._handles: list[dist.Work] = []  # all-reduces started in this backward pass
+        self._register_hooks()
+
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+    @torch.no_grad()
+    def _broadcast_parameters(self) -> None:
+        """Overwrite every rank's parameters with rank 0's, in place."""
+        for param in self.parameters():
+            dist.broadcast(param, src=0)
+
+    def _register_hooks(self) -> None:
+        """Make the backward pass call _start_all_reduce for each parameter whose gradient is ready."""
+        for param in self.parameters():
+            if param.requires_grad:
+                param.register_post_accumulate_grad_hook(self._start_all_reduce)
+
+    @torch.no_grad()
+    def _start_all_reduce(self, param: nn.Parameter) -> None:
+        """Start averaging param.grad over all ranks, without waiting for it to finish."""
+        handle = dist.all_reduce(param.grad, op=dist.ReduceOp.AVG, async_op=True)
+        self._handles.append(handle)
+
+    @torch.no_grad()
+    def finish_gradient_synchronization(self) -> None:
+        """Wait until every all-reduce started in this backward pass is done."""
+        for handle in self._handles:
+            handle.wait()
+        self._handles.clear()
