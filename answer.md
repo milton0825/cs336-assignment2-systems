@@ -602,3 +602,12 @@ as the number of GPUs grows.
 ![All-reduce runtime by data size for 2 and 4 GPUs](figures/all_reduce_l40s.png)
 
 * Same mean times as the table. Both axes are logarithmic.
+
+## Problem (naive_ddp_benchmarking): Naïve DDP Benchmarking (3 points)
+
+| GPUs | Training step (ms) | Gradient communication (ms) | Rest of step (ms) | Communication share | Peak memory per GPU (GB) |
+|---|---|---|---|---|---|
+| 2 | 1649.0 ± 1.9 | 941.2 ± 2.3 | 707.8 | 57.1% | 29.5 |
+| 4 | 1833.9 ± 1.8 | 1123.7 ± 1.9 | 710.2 | 61.3% | 29.5 |
+
+* `large` model (969M parameters), batch size 4 per GPU, context length 512, FP32, AdamW, with NCCL on one node with 4 NVIDIA L40S GPUs, one process per GPU. Mean ± standard deviation over 10 measured steps after 5 warm-up steps. A step is forward + backward + gradient communication + optimizer step. Gradient communication is one all-reduce per parameter after the backward pass, timed with `torch.cuda.synchronize()` before and after. Both times use the slowest rank of each step. Rest of step = training step − gradient communication. Peak memory is from rank 0. From `runs/naive_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4/summary.json`.
