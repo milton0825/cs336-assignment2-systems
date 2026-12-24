@@ -38,6 +38,7 @@ import pathlib
 import statistics
 import subprocess
 import sys
+import time
 import timeit
 
 import torch
@@ -70,6 +71,10 @@ SIZES = {"tiny": dict(d_model=64, d_ff=256, num_layers=2, num_heads=4), **MODEL_
 
 # --ddp choices -> function that wraps the model.
 DDP_VERSIONS = {"naive": NaiveDDP, "flat": functools.partial(NaiveDDP, flat_gradient=True), "overlap": OverlapDDP}
+
+# How long each rank stays alive after the measured steps under --nsys. A rank that exits too soon
+# loses its GPU trace, because nsys collects the data only once the captured range has ended.
+NSYS_COLLECT_SECONDS = 15
 
 
 @dataclasses.dataclass(frozen=True)
@@ -184,6 +189,8 @@ def worker(rank: int, config: Config) -> None:
     with nvtx_range(MEASURE_RANGE, device) if rank == 0 else contextlib.nullcontext():
         for _ in range(config.measure_steps):
             times.append(timed_step(model, optimizer, x, y, device))
+    if config.nsys:
+        time.sleep(NSYS_COLLECT_SECONDS)
 
     times_per_rank: list = [None] * config.world_size
     dist.all_gather_object(times_per_rank, times)
