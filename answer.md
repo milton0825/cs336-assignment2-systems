@@ -611,3 +611,19 @@ as the number of GPUs grows.
 | 4 | 1833.9 ± 1.8 | 1123.7 ± 1.9 | 710.2 | 61.3% | 29.5 |
 
 * `large` model (969M parameters), batch size 4 per GPU, context length 512, FP32, AdamW, with NCCL on one node with 4 NVIDIA L40S GPUs, one process per GPU. Mean ± standard deviation over 10 measured steps after 5 warm-up steps. A step is forward + backward + gradient communication + optimizer step. Gradient communication is one all-reduce per parameter after the backward pass, timed with `torch.cuda.synchronize()` before and after. Both times use the slowest rank of each step. Rest of step = training step − gradient communication. Peak memory is from rank 0. From `runs/naive_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4/summary.json`.
+
+## Problem (minimal_ddp_flat_benchmarking): Minimal DDP with Flat Gradients Benchmarking (2 points)
+
+Sending all gradients in a single all-reduce took about 17% longer than sending
+them individually with 2 GPUs, but about 4% less time with 4 GPUs. Batching only removes
+the overhead of each call, which is negligible compared to moving the large gradients,
+so it gives no consistent speedup.
+
+| GPUs | Gradient all-reduce | Training step (ms) | Gradient communication (ms) | Rest of step (ms) | Communication share | GB/s |
+|---|---|---|---|---|---|---|
+| 2 | Per-parameter | 1649.0 ± 1.9 | 941.2 ± 2.3 | 707.8 | 57.1% | 4.12 |
+| 2 | Flat | 1806.0 ± 51.4 | 1098.4 ± 51.3 | 707.7 | 60.8% | 3.53 |
+| 4 | Per-parameter | 1833.9 ± 1.8 | 1123.7 ± 1.9 | 710.2 | 61.3% | 3.45 |
+| 4 | Flat | 1783.6 ± 12.4 | 1073.5 ± 12.3 | 710.1 | 60.2% | 3.61 |
+
+* Same setup and measurements as `naive_ddp_benchmarking`: `large` model, batch size 4 per GPU, context length 512, FP32, NCCL, NVIDIA L40S. Per-parameter = one all-reduce per parameter (the `naive_ddp_benchmarking` results). Flat = all gradients joined into one 3.88 GB tensor and all-reduced once; communication time includes the flatten and the copy back. GB/s = gradient size / mean communication time. One run per row. From `runs/naive_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4/summary.json` and `runs/flat_ddp_l40s-large-nccl-gpus=<N>-ctx=512-batch=4-flat/summary.json`.
