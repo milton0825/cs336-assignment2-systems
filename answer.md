@@ -648,3 +648,13 @@ The speedup comes from communicating gradients while the backward pass is still 
 
 
 (b)
+
+Naive DDP: the all-reduces (NCCL row) start only after `backward` ends, during `gradient sync`.
+
+![Nsight trace of naive DDP: all-reduces start after the backward pass](figures/ddp_naive_nsys.png)
+
+Overlap DDP: the all-reduces (stream 19) run at the same time as the backward computation (stream 7).
+
+![Nsight trace of overlap DDP: all-reduces run during the backward pass](figures/ddp_overlap_nsys.png)
+
+* `large` model, 2 GPUs, same setup as (a), profiled with Nsight Systems (`--nsys`, 3 measured steps). Each screenshot shows one GPU. The `backward` label ends only when the GPU is idle, so in the overlap trace it also covers the all-reduces that are still running after the backward computation has finished.
