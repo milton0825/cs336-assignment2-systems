@@ -1,25 +1,31 @@
-"""Benchmark a training step of the Transformer LM under naive DDP, on a single node.
+"""Benchmark a training step of the Transformer LM under DDP, on a single node.
 
-Problems (naive_ddp_benchmarking) and, with --flat-gradient, (minimal_ddp_flat_benchmarking).
-By default each parameter's gradient gets its own all-reduce; --flat-gradient joins all gradients
-into one tensor and all-reduces that once. Measures the total time per training step and the part of
-it spent communicating gradients. Each rank is its own process with its own GPU and its own
-batch: --batch-size is per GPU. The backend is NCCL on CUDA and Gloo on CPU (debugging only).
+--ddp selects how the gradients are averaged:
+    naive    one all-reduce per parameter, after backward (naive_ddp_benchmarking)
+    flat     one all-reduce of all gradients joined together, after backward (minimal_ddp_flat_benchmarking)
+    overlap  one all-reduce per parameter, started during backward (ddp_overlap_individual_parameters_benchmarking)
+
+Measures the total time per training step and the time spent communicating gradients after
+backward. With overlap, communication that ran during backward is not in the second number, so
+compare overlap with the others by step time only. Each rank is its own process with its own GPU
+and its own batch: --batch-size is per GPU. The backend is NCCL on CUDA and Gloo on CPU
+(debugging only).
 
 Rank 0 writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}. The default run
-name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat].
+name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap].
 If any rank runs out of GPU memory, summary.json has status "oom" and the exit code is 1.
 
 Examples:
     uv run --frozen python -m scripts.benchmark_ddp --size tiny --device cpu --context-length 32 --runs-dir /tmp/runs
     uv run --frozen python -m scripts.benchmark_ddp --size large
-    uv run --frozen python -m scripts.benchmark_ddp --size large --flat-gradient
+    uv run --frozen python -m scripts.benchmark_ddp --size large --ddp overlap
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import pathlib
 import statistics
 import timeit
@@ -30,13 +36,16 @@ import torch.multiprocessing as mp
 from torch import Tensor
 
 from cs336_basics.nn_utils import cross_entropy
-from cs336_systems.ddp import NaiveDDP
+from cs336_systems.ddp import NaiveDDP, OverlapDDP
 from cs336_systems.tracking import RunLogger
 from scripts.benchmark import MODEL_SIZES, BenchmarkConfig, build_model, build_optimizer, device_info, peak_memory_bytes, random_batch, synchronize
 from scripts.benchmark_all_reduce import BACKENDS, cleanup, setup
 
 # Table 1 of the handout, plus a small model for debugging on CPU.
 SIZES = {"tiny": dict(d_model=64, d_ff=256, num_layers=2, num_heads=4), **MODEL_SIZES}
+
+# --ddp choices -> function that wraps the model.
+DDP_VERSIONS = {"naive": NaiveDDP, "flat": functools.partial(NaiveDDP, flat_gradient=True), "overlap": OverlapDDP}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,7 +60,7 @@ class Config:
     measure_steps: int
     device: str  # key of BACKENDS
     seed: int
-    flat_gradient: bool  # one all-reduce for all gradients instead of one per parameter
+    ddp: str  # key of DDP_VERSIONS
     runs_dir: str
     group: str
     run_name: str
@@ -74,10 +83,10 @@ class StepTime:
     """One rank's timings of one training step."""
 
     step_ms: float  # the whole step, communication included
-    comm_ms: float  # gradient communication only
+    comm_ms: float  # gradient communication after backward (with overlap: only what is left by then)
 
 
-def timed_step(model: NaiveDDP, optimizer: torch.optim.Optimizer, x: Tensor, y: Tensor, device: str) -> StepTime:
+def timed_step(model: NaiveDDP | OverlapDDP, optimizer: torch.optim.Optimizer, x: Tensor, y: Tensor, device: str) -> StepTime:
     """Run one DDP training step on this rank's batch and time it."""
     model.zero_grad()
 
@@ -135,7 +144,7 @@ def worker(rank: int, config: Config) -> None:
 
     torch.manual_seed(config.seed + rank)  # a different batch on each rank
     model = build_model(model_config)
-    model = NaiveDDP(model, flat_gradient=config.flat_gradient)
+    model = DDP_VERSIONS[config.ddp](model)
 
     optimizer = build_optimizer(model_config, model)
     x, y = random_batch(model_config)
@@ -188,16 +197,16 @@ def parse_args() -> Config:
     parser.add_argument("--measure-steps", type=int, default=10)
     parser.add_argument("--device", choices=list(BACKENDS), default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--flat-gradient", action="store_true", help="all-reduce all gradients as one flat tensor (default: one all-reduce per parameter)")
+    parser.add_argument("--ddp", choices=list(DDP_VERSIONS), default="naive", help="how the gradients are averaged (see above)")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--group", default="naive_ddp")
-    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat]")
+    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap]")
     args = parser.parse_args()
 
     # Checked here so that a bad config fails before any process is spawned.
     if args.device == "cuda" and torch.cuda.device_count() < args.world_size:
         parser.error(f"--world-size {args.world_size} needs {args.world_size} GPUs, found {torch.cuda.device_count()}")
-    suffix = "-flat" if args.flat_gradient else ""
+    suffix = "" if args.ddp == "naive" else f"-{args.ddp}"
     args.run_name = args.run_name or f"{args.group}-{args.size}-{BACKENDS[args.device]}-gpus={args.world_size}-ctx={args.context_length}-batch={args.batch_size}{suffix}"
     config = Config(**vars(args))
     if config.run_dir.exists():
