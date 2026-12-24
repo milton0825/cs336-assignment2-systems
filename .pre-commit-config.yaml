@@ -1,0 +1,18 @@
+# Runs ruff on the staged Python files before each commit.
+# Set up once per checkout: pre-commit install
+# Uses the ruff version from uv.lock. Both hooks only report problems; they never edit files.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run --frozen ruff format --check --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
