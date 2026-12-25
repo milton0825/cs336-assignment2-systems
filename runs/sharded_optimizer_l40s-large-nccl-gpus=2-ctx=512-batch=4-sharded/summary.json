@@ -1,0 +1,68 @@
+{
+  "run_name": "sharded_optimizer_l40s-large-nccl-gpus=2-ctx=512-batch=4-sharded",
+  "size": "large",
+  "world_size": 2,
+  "batch_size": 4,
+  "context_length": 512,
+  "warmup_steps": 5,
+  "measure_steps": 10,
+  "device": "cuda",
+  "seed": 0,
+  "sharded": true,
+  "runs_dir": "runs",
+  "group": "sharded_optimizer_l40s",
+  "d_model": 1280,
+  "d_ff": 5120,
+  "num_layers": 36,
+  "num_heads": 20,
+  "backend": "nccl",
+  "instance_type": null,
+  "host_cpus": 48,
+  "host_memory_bytes": 400220725248,
+  "gpu_count": 4,
+  "device_name": "NVIDIA L40S",
+  "device_memory_bytes": 47719186432,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "status": "ok",
+  "step_mean_ms": 2459.6158025999102,
+  "step_std_ms": 3.271167464769563,
+  "memory_per_rank": [
+    {
+      "after_init": {
+        "allocated_bytes": 3991024640,
+        "peak_bytes": 3991024640
+      },
+      "before_step": {
+        "allocated_bytes": 11947691520,
+        "peak_bytes": 25739450368
+      },
+      "after_step": {
+        "allocated_bytes": 11947691520,
+        "peak_bytes": 12203691520
+      },
+      "param_bytes": 3877647360,
+      "grad_bytes": 3877647360,
+      "optimizer_state_bytes": 3980042240
+    },
+    {
+      "after_init": {
+        "allocated_bytes": 3991024640,
+        "peak_bytes": 3991024640
+      },
+      "before_step": {
+        "allocated_bytes": 11742901760,
+        "peak_bytes": 25534660608
+      },
+      "after_step": {
+        "allocated_bytes": 11742901760,
+        "peak_bytes": 11873973760
+      },
+      "param_bytes": 3877647360,
+      "grad_bytes": 3877647360,
+      "optimizer_state_bytes": 3775252480
+    }
+  ],
+  "num_params": 969411840,
+  "end_time": "2026-12-25T23:52:51"
+}
