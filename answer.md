@@ -658,3 +658,65 @@ Overlap DDP: the all-reduces (stream 19) run at the same time as the backward co
 ![Nsight trace of overlap DDP: all-reduces run during the backward pass](figures/ddp_overlap_nsys.png)
 
 * `large` model, 2 GPUs, same setup as (a), profiled with Nsight Systems (`--nsys`, 3 measured steps). Each screenshot shows one GPU. The `backward` label ends only when the GPU is idle, so in the overlap trace it also covers the all-reduces that are still running after the backward computation has finished.
+
+## Problem (optimizer_state_sharding_accounting): Optimizer State Sharding Accounting (5 points)
+
+(a)
+
+Peak memory after model init is the same (3.99 GB) with and
+without sharding. It is mostly parameters which are not
+sharded.
+
+Each sharded GPU's peak memory before optimizer step is roughly
+4 GB less than the non-sharded GPU, which comes from memory
+savings from sharded optimizer state. Each sharded GPU's
+optimizer state memory at 3.8-4.0 GB is about half of
+non-sharded GPU's at 7.76 GB as expected.
+
+Sharded GPUs' peak memory after optimizer step is roughly
+half of peak memory before optimizer step. The difference
+is mostly activations.
+
+
+Peak memory per GPU:
+
+| Sharded | GPU | After model init (GB) | Before optimizer step (GB) | After optimizer step (GB) |
+|---|---|---|---|---|
+| No | both | 3.99 | 29.51 | 15.98 |
+| Yes | 0 | 3.99 | 25.74 | 12.20 |
+| Yes | 1 | 3.99 | 25.53 | 11.87 |
+
+Memory allocated directly before the optimizer step, by component:
+
+| Sharded | GPU | Parameters (GB) | Gradients (GB) | Optimizer state (GB) | Other (GB) | Total (GB) |
+|---|---|---|---|---|---|---|
+| No | both | 3.88 | 3.88 | 7.76 | 0.21 | 15.72 |
+| Yes | 0 | 3.88 | 3.88 | 3.98 | 0.21 | 11.95 |
+| Yes | 1 | 3.88 | 3.88 | 3.78 | 0.21 | 11.74 |
+
+* `large` model (969M parameters), 2 GPUs, batch size 4 per GPU, context length 512, FP32, naive DDP, AdamW, NCCL, NVIDIA L40S. 1 GB = 10^9 bytes. Measured in one training step after 5 warm-up steps, so the optimizer state already exists before the optimizer step. The peak counter is reset at the start of the step and again right before the optimizer step: the "before" peak covers forward + backward + gradient communication, and the "after" peak covers only the optimizer step (including the parameter broadcasts when sharded). Allocated memory is the same before and after the optimizer step. Other = total − parameters − gradients − optimizer state. Without sharding, both GPUs have identical values. From `runs/sharded_optimizer_l40s-large-nccl-gpus=2-ctx=512-batch=4{,-sharded}/summary.json`.
+
+(b)
+
+The training step with sharded optimizer state is 50% longer
+than without sharding, which comes from broadcasting
+parameters across GPUs. Extra time is 820 ms for transferring
+3.88 GB of parameters, roughly 4.7 GB/s. It is close to the 4.1 GB/s
+measured for gradient all-reduce on 2 GPUs.
+
+| Sharded | Training step (ms) | vs. not sharded |
+|---|---|---|
+| No | 1639.9 ± 2.2 | – |
+| Yes | 2459.6 ± 3.3 | +50.0% |
+
+* Same setup and runs as (a). Mean ± standard deviation over 10 measured steps, where each step takes the time of its slowest GPU. A step is forward + backward + gradient communication + optimizer step, plus the parameter broadcasts when sharded.
+
+(c)
+
+Memory usage should be about the same. Both approaches keep
+full parameters and gradients, and shard only the optimizer state.
+
+My approach communicates 3Ψ (all-reduce gradients 2Ψ + broadcast parameters Ψ)
+while ZeRO stage 1 communicates 2Ψ (reduce-scatter gradients Ψ + all-gather parameters Ψ).
+
+Note: Ψ is the total parameter size.
