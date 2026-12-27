@@ -741,3 +741,13 @@ During optimizer step, we reduce parameter and gradient memory by roughly 2(P - 
 
 N = number of ranks
 P = memory of full parameters (3.88 GB for `large` model)
+
+(b)
+
+Communication does not complete in time for the forward pass.
+From the figure below, all compute rows (e.g. `ampere_sgemm`) are empty
+until the all-gather (`ncclDevKernel_AllGather`) finishes.
+
+![Nsight trace of the FSDP forward pass: all-gather and compute kernels](figures/fsdp_large_nsys.png)
+
+* `large` model, 2 GPUs, batch size 4 per GPU, context length 512, FP32, profiled with Nsight Systems. The screenshot shows part of the forward pass on one GPU. `ncclDevKernel_AllGather_RING_LL` is the weight all-gathers; `ampere_sgemm_128x64_tn` is matrix multiplies.
