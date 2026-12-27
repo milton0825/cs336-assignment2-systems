@@ -4,27 +4,30 @@
     naive    one all-reduce per parameter, after backward (naive_ddp_benchmarking)
     flat     one all-reduce of all gradients joined together, after backward (minimal_ddp_flat_benchmarking)
     overlap  one all-reduce per parameter, started during backward (ddp_overlap_individual_parameters_benchmarking)
+    fsdp     fully sharded: all-gather weights before use, reduce-scatter gradients during backward (fsdp_accounting)
 
 Measures the total time per training step and the time spent communicating gradients after
 backward. With overlap, communication that ran during backward is not in the second number, so
-compare overlap with the others by step time only. Each rank is its own process with its own GPU
+compare overlap and fsdp with the others by step time only. Each rank is its own process with its own GPU
 and its own batch: --batch-size is per GPU. The backend is NCCL on CUDA and Gloo on CPU
 (debugging only).
 
 Rank 0 writes runs/<run-name>/{config.json, metrics.jsonl, summary.json}. The default run
-name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap][-nsys].
+name is <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap|-fsdp][-nsys].
 If any rank runs out of GPU memory, summary.json has status "oom" and the exit code is 1.
 
 With --nsys (CUDA only), the script re-runs itself under Nsight Systems, capturing only the
 measured steps of all ranks, and also writes profile.nsys-rep and stats/ into the run directory,
-whose name then ends in -nsys. Each phase of a step has an NVTX range. Profiling adds overhead,
-so don't report timings from these runs.
+whose name then ends in -nsys. Each phase of a step has an NVTX range, and with fsdp so does the
+forward pass of each sharded layer ("forward <layer name>"). Profiling adds overhead, so don't
+report timings from these runs.
 
 Examples:
     uv run --frozen python -m scripts.benchmark_ddp --size tiny --device cpu --context-length 32 --runs-dir /tmp/runs
     uv run --frozen python -m scripts.benchmark_ddp --size large
     uv run --frozen python -m scripts.benchmark_ddp --size large --ddp overlap
     uv run --frozen python -m scripts.benchmark_ddp --size large --ddp overlap --measure-steps 3 --nsys --nsys-bin /path/to/nsys
+    uv run --frozen python -m scripts.benchmark_ddp --size xl --ddp fsdp --measure-steps 3 --nsys --nsys-bin /path/to/nsys
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from torch import Tensor
 
 from cs336_basics.nn_utils import cross_entropy
 from cs336_systems.ddp import NaiveDDP, OverlapDDP
+from cs336_systems.fsdp import FSDP
 from cs336_systems.tracking import RunLogger
 from scripts.benchmark import (
     MEASURE_RANGE,
@@ -70,7 +74,7 @@ from scripts.benchmark_all_reduce import BACKENDS, cleanup, setup
 SIZES = {"tiny": dict(d_model=64, d_ff=256, num_layers=2, num_heads=4), **MODEL_SIZES}
 
 # --ddp choices -> function that wraps the model.
-DDP_VERSIONS = {"naive": NaiveDDP, "flat": functools.partial(NaiveDDP, flat_gradient=True), "overlap": OverlapDDP}
+DDP_VERSIONS = {"naive": NaiveDDP, "flat": functools.partial(NaiveDDP, flat_gradient=True), "overlap": OverlapDDP, "fsdp": FSDP}
 
 # How long each rank stays alive after the measured steps under --nsys. A rank that exits too soon
 # loses its GPU trace, because nsys collects the data only once the captured range has ended.
@@ -117,7 +121,7 @@ class StepTime:
     comm_ms: float  # gradient communication after backward (with overlap: only what is left by then)
 
 
-def timed_step(model: NaiveDDP | OverlapDDP, optimizer: torch.optim.Optimizer, x: Tensor, y: Tensor, device: str) -> StepTime:
+def timed_step(model: NaiveDDP | OverlapDDP | FSDP, optimizer: torch.optim.Optimizer, x: Tensor, y: Tensor, device: str) -> StepTime:
     """Run one DDP training step on this rank's batch and time it."""
     model.zero_grad()
 
@@ -149,6 +153,21 @@ def timed_step(model: NaiveDDP | OverlapDDP, optimizer: torch.optim.Optimizer, x
     return StepTime(step_ms=training_time * 1000, comm_ms=grad_sync_time * 1000)
 
 
+def label_fsdp_layers(model: FSDP) -> None:
+    """Give the forward pass of each sharded layer an NVTX range named after the layer.
+
+    Registered after FSDP's own hooks, so the range starts once the layer's all-gather has been
+    waited for and ends after the next all-gather has been started. A gap on the GPU between two
+    ranges is time spent waiting for a weight. CUDA only.
+    """
+    sharded_params = {id(weight.param) for weight in model.sharded_weights}
+    for name, layer in model.module.named_modules():
+        if id(getattr(layer, "weight", None)) in sharded_params:
+            label = f"forward {name}"
+            layer.register_forward_pre_hook(lambda module, args, label=label: torch.cuda.nvtx.range_push(label))
+            layer.register_forward_hook(lambda module, args, output: torch.cuda.nvtx.range_pop())
+
+
 def summarize(times_per_rank: list[list[StepTime]]) -> dict[str, float]:
     """Combine the timings, indexed [rank][step], into the numbers to report.
 
@@ -175,7 +194,10 @@ def worker(rank: int, config: Config) -> None:
 
     torch.manual_seed(config.seed + rank)  # a different batch on each rank
     model = build_model(model_config)
+    num_params = sum(p.numel() for p in model.parameters())  # before FSDP keeps only this rank's shards
     model = DDP_VERSIONS[config.ddp](model)
+    if config.ddp == "fsdp" and torch.device(device).type == "cuda":
+        label_fsdp_layers(model)
 
     optimizer = build_optimizer(model_config, model)
     x, y = random_batch(model_config)
@@ -195,7 +217,6 @@ def worker(rank: int, config: Config) -> None:
     times_per_rank: list = [None] * config.world_size
     dist.all_gather_object(times_per_rank, times)
     if rank == 0:
-        num_params = sum(p.numel() for p in model.parameters())
         write_results(config, device, times_per_rank, num_params)
 
     cleanup()
@@ -273,7 +294,7 @@ def parse_args() -> Config:
     parser.add_argument("--nsys-bin", default="nsys", help="path to the nsys executable")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--group", default="naive_ddp")
-    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap][-nsys]")
+    parser.add_argument("--run-name", default=None, help="default: <group>-<size>-<backend>-gpus=<world_size>-ctx=<context_length>-batch=<batch_size>[-flat|-overlap|-fsdp][-nsys]")
     args = parser.parse_args()
 
     # Checked here so that a bad config fails before any process is spawned.
