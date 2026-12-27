@@ -47,7 +47,7 @@ import timeit
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
-from torch import Tensor
+from torch import Tensor, nn
 
 from cs336_basics.nn_utils import cross_entropy
 from cs336_systems.ddp import NaiveDDP, OverlapDDP
@@ -160,12 +160,20 @@ def label_fsdp_layers(model: FSDP) -> None:
     waited for and ends after the next all-gather has been started. A gap on the GPU between two
     ranges is time spent waiting for a weight. CUDA only.
     """
+
+    # The hooks must return None: PyTorch would use any other value as the layer's input or output,
+    # and range_push and range_pop return the range depth.
+    def start_range(label: str, module: nn.Module, args: tuple) -> None:
+        torch.cuda.nvtx.range_push(label)
+
+    def end_range(module: nn.Module, args: tuple, output: Tensor) -> None:
+        torch.cuda.nvtx.range_pop()
+
     sharded_params = {id(weight.param) for weight in model.sharded_weights}
     for name, layer in model.module.named_modules():
         if id(getattr(layer, "weight", None)) in sharded_params:
-            label = f"forward {name}"
-            layer.register_forward_pre_hook(lambda module, args, label=label: torch.cuda.nvtx.range_push(label))
-            layer.register_forward_hook(lambda module, args, output: torch.cuda.nvtx.range_pop())
+            layer.register_forward_pre_hook(functools.partial(start_range, f"forward {name}"))
+            layer.register_forward_hook(end_range)
 
 
 def summarize(times_per_rank: list[list[StepTime]]) -> dict[str, float]:
