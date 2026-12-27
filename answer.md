@@ -753,3 +753,7 @@ and over one transformer block it is idle for about 5.8 ms out of 18.0 ms.
 ![Nsight trace of the FSDP forward pass: all-gather and compute kernels](figures/fsdp_large_nsys.png)
 
 * `large` model, 2 GPUs, batch size 4 per GPU, context length 512, FP32, profiled with Nsight Systems. The screenshot shows part of the forward pass on one GPU. `ncclDevKernel_AllGather_RING_LL` is the weight all-gathers; `ampere_sgemm_128x64_tn` is matrix multiplies.
+
+## Problem (alternate_ring_all_reduce): Alternate ring all-reduce (1 point)
+
+Communication time is S*(N-1)/W. Each step transfers S bytes and there are N-1 steps.
