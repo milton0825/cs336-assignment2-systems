@@ -807,3 +807,70 @@ Forward pass: `6*(N_FSDP-1)/N_FSDP*D*D_FF/W`
 
 Backward and forward pass are communication bottlenecked when `N_FSDP > W*B/C+1`.
 
+## Problem (tp_calcs): Tensor parallel calculations (4 points)
+
+(a)
+
+$$
+\begin{aligned}
+dz^{(i)} &= dy W_3^{(i)\top} \quad (B,D)(D,\frac{D_{FF}}{N_{TP}}) \rightarrow (B,\frac{D_{FF}}{N_{TP}}) \\
+dx_2^{(i)} &= dz^{(i)} * f(x_1^{(i)}) \quad (B,\frac{D_{FF}}{N_{TP}})*(B,\frac{D_{FF}}{N_{TP}}) \rightarrow (B,\frac{D_{FF}}{N_{TP}})  \\
+dx_1^{(i)} &= dz^{(i)} * f'(x_1^{(i)}) * x_2^{(i)} \quad (B,\frac{D_{FF}}{N_{TP}})*(B,\frac{D_{FF}}{N_{TP}})*(B,\frac{D_{FF}}{N_{TP}}) \rightarrow (B,\frac{D_{FF}}{N_{TP}}) \\
+dx^{(i)} &= dx_1^{(i)} W_1^{(i)\top} + dx_2^{(i)} W_2^{(i)\top} \quad (B,\frac{D_{FF}}{N_{TP}})(\frac{D_{FF}}{N_{TP}},D) \rightarrow  (B,D) \\
+dx &= \text{all-reduce}(\{dx^{(i)}\}_{i=0}^{N_{TP}-1}) \\
+dW_3^{(i)} &= z^{(i)\top} dy \quad (\frac{D_{FF}}{N_{TP}},B)(B,D) \rightarrow (\frac{D_{FF}}{N_{TP}},D) \\
+dW_2^{(i)} &= x^\top dx_2^{(i)} \quad (D,B)(B,\frac{D_{FF}}{N_{TP}}) \rightarrow (D,\frac{D_{FF}}{N_{TP}}) \\
+dW_1^{(i)} &= x^\top dx_1^{(i)} \quad (D,B)(B,\frac{D_{FF}}{N_{TP}}) \rightarrow (D,\frac{D_{FF}}{N_{TP}}) \\
+\end{aligned}
+$$
+
+(b)
+
+FLOPs per GPU in backward pass:
+
+$$
+\begin{aligned}
+2BD\frac{D_{FF}}{N_{TP}} + 2 \times 2BD\frac{D_{FF}}{N_{TP}} + 3 \times 2BD\frac{D_{FF}}{N_{TP}} &= 12BD\frac{D_{FF}}{N_{TP}}
+\end{aligned}
+$$
+
+FLOPs per GPU in forward pass:
+
+$$
+\begin{aligned}
+3 \times 2BD\frac{D_{FF}}{N_{TP}}  &= 6BD\frac{D_{FF}}{N_{TP}}
+\end{aligned}
+$$
+
+(c)
+
+Backward pass:
+
+$$
+\begin{aligned}
+\frac{4(N_{TP}-1)BD}{N_{TP}W}  
+\end{aligned}
+$$
+
+Forward pass:
+
+$$
+\begin{aligned}
+\frac{4(N_{TP}-1)BD}{N_{TP}W} 
+\end{aligned}
+$$
+
+(d)
+
+Backward pass:
+
+$$
+N_{TP} > \frac{3D_{FF}W}{C}+1
+$$
+
+Forward pass:
+
+$$
+N_{TP} > \frac{3D_{FF}W}{2C}+1
+$$
+
