@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 import torch
 import torch.distributed as dist
 from cs336_basics.model import Embedding, Linear
 from torch import Tensor, nn
+
+
+# Reduce-scatters that may run at once. Each one keeps a full gradient in memory until it is done.
+MAX_PENDING_GRADIENTS = 2
 
 
 @dataclass(eq=False)
@@ -57,7 +62,7 @@ class FSDP(nn.Module):
 
         self.sharded_weights: list[ShardedWeight] = []  # in module.modules() order
         self.replicated_params: list[nn.Parameter] = []
-        self._pending_gradients: list[PendingGradient] = []
+        self._pending_gradients: deque[PendingGradient] = deque()  # oldest first
 
         self._broadcast_parameters()
         self._shard_weights()
@@ -165,25 +170,35 @@ class FSDP(nn.Module):
 
     @torch.no_grad()
     def _after_gradient(self, weight: ShardedWeight) -> None:
-        """Start averaging the full gradient over all ranks, keeping only this rank's rows."""
+        """Start averaging the full gradient over all ranks, keeping only this rank's rows.
+
+        Finishes the oldest reduce-scatter first if too many are pending, to free its full gradient.
+        """
         full_grad = weight.param.grad
         weight.param.grad = None
         self._free_full(weight)
 
+        while len(self._pending_gradients) >= MAX_PENDING_GRADIENTS:
+            self._finish_oldest_gradient()
+
         shard_grad = torch.empty(weight.shard.shape, dtype=full_grad.dtype, device=full_grad.device)
         handle = dist.reduce_scatter_tensor(shard_grad, full_grad, op=dist.ReduceOp.AVG, async_op=True)
         self._pending_gradients.append(PendingGradient(weight, full_grad, shard_grad, handle))
+
+    def _finish_oldest_gradient(self) -> None:
+        """Wait for the oldest reduce-scatter and set its param.grad, dropping the full gradient."""
+        pending = self._pending_gradients.popleft()
+        pending.handle.wait()
+        param = pending.weight.param
+        param.grad = pending.shard_grad.to(param.dtype)
 
     # ---- After the backward pass ----
 
     @torch.no_grad()
     def finish_gradient_synchronization(self) -> None:
         """Wait for all gradient communication, so that every param.grad is ready for the optimizer."""
-        for pending in self._pending_gradients:
-            pending.handle.wait()
-            param = pending.weight.param
-            param.grad = pending.shard_grad.to(param.dtype)
-        self._pending_gradients.clear()
+        while self._pending_gradients:
+            self._finish_oldest_gradient()
 
         for param in self.replicated_params:
             dist.all_reduce(param.grad, op=dist.ReduceOp.AVG)
