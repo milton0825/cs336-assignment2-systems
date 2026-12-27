@@ -756,4 +756,35 @@ and over one transformer block it is idle for about 5.8 ms out of 18.0 ms.
 
 ## Problem (alternate_ring_all_reduce): Alternate ring all-reduce (1 point)
 
-Communication time is S*(N-1)/W. Each step transfers S bytes and there are N-1 steps.
+Communication time is `S*(N-1)/W`. Each step transfers S bytes and there are N-1 steps.
+
+## Problem (data_parallel_calcs): Data parallel calculations (3 points)
+
+(a)
+
+`12*B*D*D_FF/N_DP` FLOPs per GPU. 6 matmuls with the same size.
+
+- (24) `2*B*D*D_FF`
+- (27) `4*B*D*D_FF`
+- (28) `2*B*D*D_FF`
+- (29) `2*B*D*D_FF`
+- (30) `2*B*D*D_FF`
+
+(b)
+
+Communication time is `12*(N_DP-1)/N_DP*D*D_FF/W`.
+Three all-reduce operations, each transferring the same amount of data.
+
+- (31) `4*(N_DP-1)/N_DP*D*D_FF/W`
+- (32) `4*(N_DP-1)/N_DP*D*D_FF/W`
+- (33) `4*(N_DP-1)/N_DP*D*D_FF/W`
+
+(c)
+
+We are communication bottlenecked when `N_DP > W*B/C+1`.
+
+We are communication bottlenecked when communication time (b) >
+compute time (a)/C.
+
+A bigger batch and slower compute increase compute time, allowing more GPUs,
+while a faster link reduces communication time, allowing more GPUs as well.
