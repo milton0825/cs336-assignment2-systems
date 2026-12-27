@@ -720,3 +720,24 @@ My approach communicates 3Ψ (all-reduce gradients 2Ψ + broadcast parameters Ψ
 while ZeRO stage 1 communicates 2Ψ (reduce-scatter gradients Ψ + all-gather parameters Ψ).
 
 Note: Ψ is the total parameter size.
+
+## Problem (fsdp_accounting): FSDP Accounting (5 points)
+
+(a)
+
+Using sharded optimizer with Naive DDP as baseline.
+The peak memory is right after the forward pass finish,
+so FSDP saves P-P/N from the peak.
+For a `large` model on 2 GPUs, that is 1.94 GB.
+
+During forward pass, we reduce parameter memory by roughly P - P/N,
+assuming layers having full parameters is negligible.
+
+By the end of backward pass, we reduce parameter and gradient memory by roughly
+2(P - P/N), assuming layers having full parameters and gradients is
+negligible.
+
+During optimizer step, we reduce parameter and gradient memory by roughly 2(P - P/N).
+
+N = number of ranks
+P = memory of full parameters (3.88 GB for `large` model)
