@@ -788,3 +788,22 @@ compute time (a)/C.
 
 A bigger batch and slower compute increase compute time, allowing more GPUs,
 while a faster link reduces communication time, allowing more GPUs as well.
+
+## Problem (fsdp_calcs): Fully sharded data parallel calculations (3 points)
+
+(a) 
+
+Backward pass: `12*B*D*D_FF/N_FSDP` FLOPs per GPU 
+Forward pass: `6*B*D*D_FF/N_FSDP`  FLOPs per GPU
+
+(b)
+
+Backward pass: `12*(N_FSDP-1)/N_FSDP*D*D_FF/W`
+Forward pass: `6*(N_FSDP-1)/N_FSDP*D*D_FF/W`
+
+- (38) `2*(N_FSDP-1)/N_FSDP*D*D_FF/W`
+
+(c)
+
+Backward and forward pass are communication bottlenecked when `N_FSDP > W*B/C+1`.
+
