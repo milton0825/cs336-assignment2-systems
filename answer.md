@@ -747,6 +747,8 @@ P = memory of full parameters (3.88 GB for `large` model)
 Communication does not complete in time for the forward pass.
 From the figure below, all compute rows (e.g. `ampere_sgemm`) are empty
 until the all-gather (`ncclDevKernel_AllGather`) finishes.
+For example, compute is idle for 3.9 ms (+885.7 to +889.6 ms) while a 3.5 ms all-gather finishes,
+and over one transformer block it is idle for about 5.8 ms out of 18.0 ms.
 
 ![Nsight trace of the FSDP forward pass: all-gather and compute kernels](figures/fsdp_large_nsys.png)
 
