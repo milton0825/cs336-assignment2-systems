@@ -874,3 +874,53 @@ $$
 N_{TP} > \frac{3D_{FF}W}{2C}+1
 $$
 
+## Problem (fsdp_tp_calcs): 2D parallelism calculations (6 points)
+
+(a)
+
+FLOPs per GPU:
+
+$$
+\frac{6BDD_{FF}}{N_{FSDP}N_{TP}} 
+$$
+
+(b)
+
+$$
+\max( \frac{6(N_{FSDP}-1)DD_{FF}}{N_{FSDP}N_{TP}W}, \frac{4(N_{TP}-1)BD}{N_{TP}N_{FSDP}W}  )
+$$
+
+(c)
+
+$$
+(1+\frac{WB}{C})(1+\frac{3D_{FF}W}{2C}) < N
+$$
+
+(d)
+
+The collectives cannot overlap, so the communication time is the sum of the two terms in (b).
+The forward pass is not communication bottlenecked when this is at most the compute time (a)/C:
+
+$$
+\frac{6(N_{FSDP}-1)DD_{FF}}{N_{FSDP}N_{TP}W} + \frac{4(N_{TP}-1)BD}{N_{FSDP}N_{TP}W} \le \frac{6BDD_{FF}}{N_{FSDP}N_{TP}C}
+$$
+
+Multiply both sides by $N_{FSDP}N_{TP}W/D$ and move the constants to the right:
+
+$$
+6D_{FF}N_{FSDP} + 4BN_{TP} \le \frac{6BD_{FF}W}{C} + 6D_{FF} + 4B
+$$
+
+The right side is fixed, so $N = N_{FSDP}N_{TP}$ is largest when the two terms on the left are equal,
+each taking half of the right side:
+
+$$
+N_{FSDP} = \frac{\frac{3BD_{FF}W}{C} + 3D_{FF} + 2B}{6D_{FF}}, \quad
+N_{TP} = \frac{\frac{3BD_{FF}W}{C} + 3D_{FF} + 2B}{4B}
+$$
+
+Multiplying them gives the limit:
+
+$$
+N \le \frac{\left(\frac{3BD_{FF}W}{C} + 3D_{FF} + 2B\right)^2}{24BD_{FF}}
+$$
